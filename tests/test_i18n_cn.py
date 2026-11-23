@@ -55,6 +55,21 @@ def test_dtc_descriptions_follow_chinese() -> None:
     assert dtc.describe(0x020257) == ("U023500", "Нет связи с блоком 13 — адаптивный круиз-контроль (ACC)")
 
 
+def test_recent_messages_have_chinese() -> None:
+    set_lang("cn")
+    assert tr("Чужой VCRN", "Foreign VCRN (rejected FSCs)") == "供体 VCRN（已拒绝的 FSC）"
+    assert "3444" in tr("x", "ENGINEERING RSA-FREE FBL (+0x3444 patched)")
+    assert tr("x", "ENGINEERING RSA-FREE FBL (+0x342A patched)") == "工程 RSA-FREE FBL（+0x342A 已修补）"
+    assert tr("x", "foreign VCRN: 2") == "供体 VCRN：2"
+    assert tr("Датасет не поддерживается", "Unsupported Dataset") == "数据集不支持"
+    switched = tr(
+        "x",
+        "D-PDU: could not switch CAN1 reception to 0x6F1 (starting the ISO-TP link failed)",
+    )
+    assert switched.startswith("D-PDU：")
+    assert "6F1" in switched
+
+
 def test_explicit_cn_argument_overrides_catalog() -> None:
     set_lang("cn")
     assert tr("Файл", "File", "档案") == "档案"

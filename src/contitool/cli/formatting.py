@@ -455,7 +455,7 @@ def format_dflash_report(
                 ds_badge = (
                     f"  {st.badge_ok(tr('Датасет ОК', 'Dataset OK'))}"
                     if sup.supported
-                    else f"  {st.badge_warn('Unsupported Dataset')}"
+                    else f"  {st.badge_warn(tr('Датасет не поддерживается', 'Unsupported Dataset'))}"
                 )
             lines.append(
                 f"    • #{fsc.slot_idx:02d} @ 0x{fsc.dflash_off:04X}: FeC 0x{fsc.fec_code:08X} {kind_tag} ({desc}){ds_badge}"

@@ -2436,7 +2436,17 @@
   "Component Protection: GFA key": "部件保护：GFA 密钥",
   "Component Protection: SHE key basic setting missing": "部件保护：SHE 密钥基本设置缺失",
   "Component Protection: production mode active": "部件保护：生产模式已激活",
-  "Component Protection active": "部件保护已激活"
+  "Component Protection active": "部件保护已激活",
+  "Trying FE FF MCU reset via factory RAM-Loader (0x6F0)…": "正在经原厂 RAM 加载器（0x6F0）尝试 FE FF MCU 复位…",
+  "Unrecognised FBL build — skipping live RSA probe.": "未识别的 FBL 版本 — 跳过实时 RSA 探测。",
+  "Re-entering RAM-Loader, direct FACI write & full 1.5 MB CodeFlash readback": "重新进入 RAM 加载器，经 FACI 直接写入并回读全部 1.5 MB CodeFlash",
+  "raw CAN after starting an ISO-TP link": "启动 ISO-TP 后的 raw CAN",
+  "D-PDU: could not start CAN1 with an ISO-TP link, raw CAN would not reach the ECU": "D-PDU：无法用 ISO-TP 链路启动 CAN1，raw CAN 到不了控制单元",
+  "Unrecognised J533 FBL Uflash build (RSA check signature not found at known offsets +0x342A/+0x3444)!": "未识别的 J533 FBL Uflash 版本（在已知偏移 +0x342A/+0x3444 处未找到 RSA 校验特征）！",
+  "Validating Uflash FBL signature": "正在校验 Uflash FBL 签名",
+  "Foreign VCRN (rejected FSCs)": "供体 VCRN（已拒绝的 FSC）",
+  "Rejected slots in DataFlash (foreign VCRN)": "DataFlash 中已拒绝的槽（供体 VCRN）",
+  "Unsupported Dataset": "数据集不支持"
  },
  "templates": [
   {
@@ -3586,6 +3596,110 @@
   {
    "en": "Starting operation: {0}",
    "cn": "正在开始操作：{0}"
+  },
+  {
+   "en": "The Uflash bootloader (0x01000000) on this ECU is permanently write-protected by factory hardware OTP — the bootloader is untouched.{0} Separate engineering bootloader activation is not needed for IKA/CP adaptation, Engineering Mode, SWaP keys, or backup restore: click “Write to ECU” and ContiTool will program the modified CodeFlash blocks directly via FACI.",
+   "cn": "此控制单元的 Uflash 引导程序（0x01000000）已被原厂硬件 OTP 永久写保护 — 引导程序未改动。{0} IKA/CP 适配、工程模式、SWaP 密钥或恢复备份都不需要单独激活工程引导程序：点击“写入控制单元”，ContiTool 会经 FACI 直接写入修改过的 CodeFlash 块。"
+  },
+  {
+   "en": "Running live RSA probe (calling 0x{0} on 128 bytes of 0xFF)…",
+   "cn": "正在运行实时 RSA 探测（对 128 字节 0xFF 调用 0x{0}）…"
+  },
+  {
+   "en": "Factory RAM-Loader readiness check failed after the UDS 27 12 trigger: {0}",
+   "cn": "UDS 27 12 触发之后，未能确认原厂 RAM 加载器已就绪：{0}"
+  },
+  {
+   "en": "Initial entry failed ({0}) — trying to restore communication before retrying…",
+   "cn": "初次进入失败（{0}）——正在恢复通信后重试…"
+  },
+  {
+   "en": "Running live RSA verification probe in RAM (0x{0})",
+   "cn": "正在 RAM 中运行实时 RSA 校验探测（0x{0}）"
+  },
+  {
+   "en": "{0} FACI status error: marker={1}, FSTATR=0x{2}, last_offset=0x{3}{4}",
+   "cn": "{0} FACI 状态错误：marker={1}，FSTATR=0x{2}，last_offset=0x{3}{4}"
+  },
+  {
+   "en": "Factory RAM-Loader reset could not be completed: {0}",
+   "cn": "原厂 RAM 加载器复位未能完成：{0}"
+  },
+  {
+   "en": "Input Uflash does not match physical Uflash outside +0x{0}! Write refused for safety.",
+   "cn": "输入 Uflash 在 +0x{0} 之外与物理 Uflash 不一致！为安全起见已拒绝写入。"
+  },
+  {
+   "en": "The FBL bootloader rejected EraseMemory ({0}) — restoring CodeFlash directly via FACI in RAM-Loader.",
+   "cn": "FBL 引导程序拒绝了 EraseMemory（{0}）——改为经 RAM 加载器中的 FACI 直接恢复 CodeFlash。"
+  },
+  {
+   "en": "The MCU's Extra Area IDCODE ({0}) differs from CodeFlash+0xAB00 SELFID ({1}) — FBL UDS EraseMemory (31 01 FF 00) cannot authenticate IDST; switching to direct FACI programming of modified CodeFlash blocks.",
+   "cn": "MCU 的 Extra Area IDCODE（{0}）与 CodeFlash+0xAB00 的 SELFID（{1}）不一致 — FBL 的 UDS EraseMemory（31 01 FF 00）无法认证 IDST；改为经 FACI 直接写入修改过的 CodeFlash 块。"
+  },
+  {
+   "en": "The Uflash bootloader cannot be modified ({0}) — programming CodeFlash directly via FACI.",
+   "cn": "Uflash 引导程序无法修改（{0}）——改为经 FACI 直接写入 CodeFlash。"
+  },
+  {
+   "en": "Factory RAM-Loader entry failed: {0}. Automatic communication recovery also failed: {1}. Switch the gateway off for 10 seconds, on again, and check ECU identification. If communication is still unavailable, reconnect the adapter. Attach a problem report if this repeats.",
+   "cn": "进入原厂 RAM 加载器失败：{0}。自动恢复通信也失败了：{1}。请将网关断电 10 秒后再上电，并检查控制单元标识。若仍然无法通信，请重新连接适配器。如果再次出现，请附上问题报告。"
+  },
+  {
+   "en": "The Uflash bootloader cannot be modified ({0}) — restoring CodeFlash directly via FACI.",
+   "cn": "Uflash 引导程序无法修改（{0}）——改为经 FACI 直接恢复 CodeFlash。"
+  },
+  {
+   "en": "The FBL bootloader rejected EraseMemory ({0}) — falling back to direct FACI programming of modified CodeFlash blocks in RAM-Loader.",
+   "cn": "FBL 引导程序拒绝了 EraseMemory（{0}）——改为在 RAM 加载器中经 FACI 直接写入修改过的 CodeFlash 块。"
+  },
+  {
+   "en": "D-PDU: could not switch CAN1 reception to 0x{0} (starting the ISO-TP link failed)",
+   "cn": "D-PDU：无法将 CAN1 的接收切换到 0x{0}（启动 ISO-TP 链路失败）"
+  },
+  {
+   "en": "Updating RSA verification instruction @ 0x{0}",
+   "cn": "正在更新 RSA 校验指令 @ 0x{0}"
+  },
+  {
+   "en": "restored stock RSA-1024 verification in Uflash.bin @ 0x{0} (e2 57 14 eb)",
+   "cn": "已在 Uflash.bin @ 0x{0} 恢复原厂 RSA-1024 校验（e2 57 14 eb）"
+  },
+  {
+   "en": "Engineering RSA-Free FBL in Uflash.bin @ 0x{0} (00 ea 00 00: accepts any .odx over UDS without RSA)",
+   "cn": "Uflash.bin @ 0x{0} 处为工程 RSA-Free FBL（00 ea 00 00：经 UDS 接受任意 .odx，不校验 RSA）"
+  },
+  {
+   "en": "Replacing foreign-VCRN certificate 0x{0} (donor VCRN {1}) with a Multi-FSC record for this ECU's VCRN {2}",
+   "cn": "正在将供体 VCRN 证书 0x{0}（供体 VCRN {1}）替换为本控制单元 VCRN {2} 的 Multi-FSC 记录"
+  },
+  {
+   "en": "ENGINEERING RSA-FREE FBL ({0} patched)",
+   "cn": "工程 RSA-FREE FBL（{0} 已修补）"
+  },
+  {
+   "en": "The bootloader (Uflash) writes firmware into the ECU. The factory bootloader accepts only CodeFlash signed by VAG, and any change to CodeFlash breaks that signature. The engineering bootloader does not check the signature, so a modified CodeFlash can be written over CAN. It differs from the factory one by a single instruction: 4 bytes at {0}.",
+   "cn": "引导程序（Uflash）把固件刷入控制单元。原厂引导程序只接受带 VAG 签名的 CodeFlash，对 CodeFlash 的任何更改都会破坏该签名。工程引导程序不检查签名，因此修改过的 CodeFlash 可以通过 CAN 写入。它与原厂引导程序只差一条指令：{0} 处的 4 个字节。"
+  },
+  {
+   "en": "DataFlash holds {0} certificate(s) from another ECU (foreign VCRN {1}{2}) — typical on a used gateway after online CP adaptation. The gateway rejects them, and their VIN belongs to the donor vehicle. Open “Configure SWaP features…” to rebuild the needed features for this ECU's VCRN.",
+   "cn": "DataFlash 中有 {0} 张来自另一个控制单元的证书（供体 VCRN {1}{2}）——这在在线重新绑定 CP 之后的二手网关上很常见。网关不接受这些证书，其中的 VIN 属于供体车辆。请打开“配置 SWaP 功能…”，按本控制单元的 VCRN 重新生成需要的功能。"
+  },
+  {
+   "en": "The Uflash bootloader cannot be rewritten ({0}) — modified CodeFlash blocks will be programmed directly via FACI in RAM without modifying the bootloader.",
+   "cn": "Uflash 引导程序无法重写（{0}）——修改过的 CodeFlash 块将在 RAM 中经 FACI 直接写入，不改动引导程序。"
+  },
+  {
+   "en": "foreign VCRN: {0}",
+   "cn": "供体 VCRN：{0}"
+  },
+  {
+   "en": "DataFlash contains {0} certificate(s) issued for another ECU (foreign VCRN) — the gateway rejects them. Open “Configure SWaP features…” to rebuild the needed features for this ECU's VCRN.",
+   "cn": "DataFlash 中有 {0} 张签发给另一个控制单元的证书（供体 VCRN）——网关不接受。请打开“配置 SWaP 功能…”，按本控制单元的 VCRN 重新生成需要的功能。"
+  },
+  {
+   "en": "DataFlash holds {0} old certificate(s) with a foreign VCRN ({1}). Applying will rebuild the selected features for this ECU's VCRN ({2}) and clear unselected donor slots.",
+   "cn": "DataFlash 中有 {0} 张带供体 VCRN 的旧证书（{1}）。应用后会按本控制单元的 VCRN（{2}）重新生成所选功能，并清除未选中的供体槽。"
   }
  ]
 }
