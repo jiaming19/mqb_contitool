@@ -2446,7 +2446,23 @@
   "Validating Uflash FBL signature": "正在校验 Uflash FBL 签名",
   "Foreign VCRN (rejected FSCs)": "供体 VCRN（已拒绝的 FSC）",
   "Rejected slots in DataFlash (foreign VCRN)": "DataFlash 中已拒绝的槽（供体 VCRN）",
-  "Unsupported Dataset": "数据集不支持"
+  "Unsupported Dataset": "数据集不支持",
+  "Settings": "设置",
+  "Settings…": "设置…",
+  "Auto-update channel": "自动更新通道",
+  "Choose which GitHub releases ContiTool offers when checking for updates.": "选择 ContiTool 在检查更新时提供哪些 GitHub 发行版。",
+  "stable — Stable releases": "stable — 稳定版",
+  "Verified main releases built from main. Recommended for everyday work.": "来自 main 分支的已验证正式版本。建议日常使用。",
+  "candidate — Release candidates (RC)": "candidate — 候选版本（RC）",
+  "Early release candidates ahead of main (such as 2.3.0-rc1), plus final stable releases once they ship.": "先于 main 的早期候选版本（例如 2.3.0-rc1），以及正式发布后的稳定版。",
+  "<b>The candidate channel delivers early preview builds.</b> Features may fail, misbehave, or be broken — work on a bench and always keep full backups. You can switch back to stable at any time.": "<b>candidate 通道提供早期预览版本。</b>部分功能可能失效、行为异常或尚未完成——请在台架上操作，并始终保留完整备份。你可以随时切回 stable。",
+  "Check for updates now": "立即检查更新",
+  "Application settings and update channel": "程序设置与更新通道",
+  "stable": "稳定版",
+  "candidate (release candidates)": "candidate（候选版本）",
+  "This is an early preview build from the candidate channel — some features may misbehave. Unpack the archive into a new folder and run it from there: your settings carry over.": "这是来自 candidate 通道的早期预览版本——部分功能可能不稳定。请把压缩包解压到新文件夹并从那里运行：设置会自动沿用。",
+  "factory RAM-Loader aborted the packet due to inter-frame timeout (~150 ms) or a dropped TX frame; check USB cable / VCI latency or try another port / adapter": "原厂 RAM 加载器因帧间超时（约 150 ms）或发送帧丢失而中止了该数据包；请检查 USB 线 / VCI 延迟，或换一个端口 / 适配器",
+  "factory RAM-Loader lost packet sync (a TX frame was dropped by the adapter)": "原厂 RAM 加载器丢失了数据包同步（适配器丢弃了一个发送帧）"
  },
  "templates": [
   {
@@ -3700,6 +3716,34 @@
   {
    "en": "DataFlash holds {0} old certificate(s) with a foreign VCRN ({1}). Applying will rebuild the selected features for this ECU's VCRN ({2}) and clear unselected donor slots.",
    "cn": "DataFlash 中有 {0} 张带供体 VCRN 的旧证书（{1}）。应用后会按本控制单元的 VCRN（{2}）重新生成所选功能，并清除未选中的供体槽。"
+  },
+  {
+   "en": "ContiTool {0} · application and update preferences",
+   "cn": "ContiTool {0} · 程序与更新设置"
+  },
+  {
+   "en": "ContiTool {0} (Release Candidate) is out — you have {1}.",
+   "cn": "ContiTool {0}（候选版本）已发布 — 你的版本是 {1}。"
+  },
+  {
+   "en": "You have the latest ContiTool ({0}).\nUpdate channel: {1}.",
+   "cn": "当前已是最新的 ContiTool（{0}）。\n更新通道：{1}。"
+  },
+  {
+   "en": "Gateway reported unmet programming preconditions (31 01 02 03): {0}",
+   "cn": "网关报告编程前置条件未满足（31 01 02 03）：{0}"
+  },
+  {
+   "en": "The gateway refused Programming Session (10 02 -> 7F 10 22, conditionsNotCorrect).{0} Check bench power: +12 V must be supplied to both Pin 1 (KL30) and Pin 14 (KL15, ignition) at a stable 12.5–13.5 V; if connected in a vehicle, switch ignition ON with the engine stopped (working on the bench is strongly recommended). If all conditions are met and this repeats, attach a problem report.",
+   "cn": "网关拒绝进入编程会话（10 02 -> 7F 10 22，conditionsNotCorrect）。{0} 请检查台架供电：+12 V 必须同时加在引脚 1（KL30）和引脚 14（KL15，点火）上，电压稳定在 12.5–13.5 V；若接在车上，请打开点火并保持发动机熄火（强烈建议在台架上操作）。若条件都已满足却仍然反复出现，请附上问题报告。"
+  },
+  {
+   "en": "TransferData: timeout on block {0}/{1} (seq 0x{2}: {3}) — retrying block…",
+   "cn": "TransferData：块 {0}/{1} 超时（seq 0x{2}：{3}）— 正在重试该块…"
+  },
+  {
+   "en": "{0}: RX buffer overflow @ 0x{1} ({2}) — reducing burst from {3} to {4} KB, retry {5}/{6}",
+   "cn": "{0}：接收缓冲区溢出 @ 0x{1}（{2}）— 将突发从 {3} 降到 {4} KB，重试 {5}/{6}"
   }
  ]
 }

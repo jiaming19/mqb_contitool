@@ -68,6 +68,10 @@ def test_recent_messages_have_chinese() -> None:
     )
     assert switched.startswith("D-PDU：")
     assert "6F1" in switched
+    assert tr("Настройки", "Settings") == "设置"
+    assert tr("x", "stable — Stable releases") == "stable — 稳定版"
+    assert "候选版本" in tr("x", "ContiTool 2.3.0-rc1 (Release Candidate) is out — you have 2.2.1.")
+    assert "更新通道" in tr("x", "You have the latest ContiTool (2.2.1).\nUpdate channel: stable.")
 
 
 def test_explicit_cn_argument_overrides_catalog() -> None:
