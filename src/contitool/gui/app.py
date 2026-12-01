@@ -14,7 +14,7 @@ from contitool import __version__
 from contitool.can import dpdu
 from contitool.gui.main_window import MainWindow
 from contitool.gui.theme import apply_theme, build_app_icon
-from contitool.i18n import lang_from_locale, normalize_lang_code, set_lang
+from contitool.i18n import lang_from_locale, normalize_lang_code, set_lang, windows_release_defaults_to_chinese
 
 _LANG_SETTING = "ui/language"
 _APP: QApplication | None = None
@@ -47,6 +47,8 @@ def resolve_startup_lang(*, explicit_lang: str | None = None) -> str:
     saved = normalize_lang_code(str(QSettings().value(_LANG_SETTING, "") or ""))
     if saved:
         return saved
+    if windows_release_defaults_to_chinese():
+        return "cn"
     return detect_gui_system_lang()
 
 

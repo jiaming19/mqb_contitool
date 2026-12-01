@@ -25,8 +25,8 @@ class DisclaimerDialog(Dialog):
         lang_lay = QHBoxLayout(lang_wrap)
         lang_lay.setContentsMargins(0, 0, 0, 0)
         lang_lay.setSpacing(0)
-        for code, pos in (("ru", "left"), ("en", "right")):
-            b = QPushButton(code.upper())
+        for code, label, pos in (("ru", "RU", "left"), ("cn", "中文", "mid"), ("en", "EN", "right")):
+            b = QPushButton(label)
             b.setObjectName("SegBtn")
             b.setProperty("pos", pos)
             b.setCheckable(True)

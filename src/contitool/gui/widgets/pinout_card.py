@@ -10,7 +10,7 @@ from contitool.core import T18_KOMBI_BENCH_PINS, T20_BENCH_PINS, T4_ELV_BENCH_PI
 from contitool.gui import theme
 from contitool.gui.theme import mono_font
 from contitool.gui.widgets.page import Callout, Section
-from contitool.i18n import get_lang, subscribe_lang_change, tr
+from contitool.i18n import subscribe_lang_change, tr
 
 PIN_COLORS = {
     1: theme.ERR,  # KL30 +12V
@@ -201,7 +201,7 @@ class PinoutCard(Section):
     def retranslate_ui(self) -> None:
         self.set_text(tr("Шлюз J533 (T20) — подключение на стенде", "J533 gateway (T20) — bench wiring"))
         for (_pin, _sig, desc_ru, desc_en), (_num, _name, lbl) in zip(T20_BENCH_PINS, self._pin_labels, strict=True):
-            lbl.setText(desc_ru if get_lang() == "ru" else desc_en)
+            lbl.setText(tr(desc_ru, desc_en))
         self.lbl_warn.setText(
             tr(
                 "<b>Обязательно:</b> включите терминатор в адаптере или поставьте резистор 120 Ом между "
@@ -265,7 +265,7 @@ class KombiPinoutCard(Section):
         for (_pin, _sig, desc_ru, desc_en), (_num, _name, lbl) in zip(
             T18_KOMBI_BENCH_PINS, self._pin_labels, strict=True
         ):
-            lbl.setText(desc_ru if get_lang() == "ru" else desc_en)
+            lbl.setText(tr(desc_ru, desc_en))
         self.lbl_warn.setText(
             tr(
                 "<b>Пробуждение по CAN:</b> отдельного пина KL15 нет — панель пробуждается автоматически по CAN "
@@ -382,7 +382,7 @@ class ElvPinoutCard(Section):
         for (_pin, _sig, desc_ru, desc_en), (_num, _name, lbl) in zip(
             T4_ELV_BENCH_PINS, self._pin_labels, strict=True
         ):
-            lbl.setText(desc_ru if get_lang() == "ru" else desc_en)
+            lbl.setText(tr(desc_ru, desc_en))
         self.lbl_warn.setText(
             tr(
                 "<b>Пробуждение по CAN Komfort (500 кбит/с):</b> после подачи +12 В (Pin 3) и GND (Pin 4) "
