@@ -1476,7 +1476,9 @@ class FpkeScreen(QWidget):
             top_fields.append(("POWER CLASS", str(meta["power_class"])))
         if meta.get("odometer_km") is not None:
             km_str = f"{int(meta['odometer_km']):,}".replace(",", " ")
-            top_fields.append((tr("ПРОБЕГ", "ODOMETER"), tr(f"{km_str} км", f"{km_str} km")))
+            top_fields.append(
+                (tr("ПРОБЕГ", "ODOMETER"), tr(f"{km_str} км", f"{km_str} km", f"{km_str} 公里"))
+            )
         if fazit:
             top_fields.append(("FAZIT", fazit))
         if not top_fields:
@@ -2691,7 +2693,11 @@ class FpkeScreen(QWidget):
             d_grid.setHorizontalSpacing(12)
             d_grid.setVerticalSpacing(3)
             d_odo = meta_d.get("odometer_km")
-            d_odo_str = tr(f"{int(d_odo):,} км", f"{int(d_odo):,} km").replace(",", " ") if d_odo is not None else "—"
+            if d_odo is None:
+                d_odo_str = "—"
+            else:
+                shown = f"{int(d_odo):,}".replace(",", " ")
+                d_odo_str = tr(f"{shown} км", f"{shown} km", f"{shown} 公里")
             d_rows = (
                 ("VIN", im_d.get("vin") or "—"),
                 ("PC / MAC4", f"{im_d.get('power_class_hex') or '—'}   •   {im_d.get('mac4') or '—'}"),
@@ -2729,7 +2735,11 @@ class FpkeScreen(QWidget):
         meta_t = (target_passport or {}).get("cluster_metadata") or {}
         cnt_t = im_t.get("counts") or {}
         t_odo = meta_t.get("odometer_km")
-        t_odo_str = tr(f"{int(t_odo):,} км", f"{int(t_odo):,} km").replace(",", " ") if t_odo is not None else "—"
+        if t_odo is None:
+            t_odo_str = "—"
+        else:
+            shown = f"{int(t_odo):,}".replace(",", " ")
+            t_odo_str = tr(f"{shown} км", f"{shown} km", f"{shown} 公里")
         t_grid = QGridLayout()
         t_grid.setHorizontalSpacing(12)
         t_grid.setVerticalSpacing(3)
@@ -2835,7 +2845,11 @@ class FpkeScreen(QWidget):
         )
 
         d_odo_val = meta_d.get("odometer_km")
-        d_odo_preview = tr(f"{int(d_odo_val):,} км", f"{int(d_odo_val):,} km").replace(",", " ") if d_odo_val is not None else "—"
+        if d_odo_val is None:
+            d_odo_preview = "—"
+        else:
+            shown = f"{int(d_odo_val):,}".replace(",", " ")
+            d_odo_preview = tr(f"{shown} км", f"{shown} km", f"{shown} 公里")
         prev_odo = (
             f"{t_odo_str}  →  {d_odo_preview}"
             if donor_passport

@@ -2562,7 +2562,11 @@ class MrrScreen(QWidget):
         mode_s = str(rep.get("mode") or "")
         elapsed = rep.get("total_elapsed_sec")
         if mode_s or elapsed is not None:
-            meta_lbl = QLabel(tr(f"{mode_s} · {elapsed} с", f"{mode_s} · {elapsed}s") if elapsed is not None else mode_s)
+            meta_lbl = QLabel(
+                tr(f"{mode_s} · {elapsed} с", f"{mode_s} · {elapsed}s", f"{mode_s} · {elapsed} 秒")
+                if elapsed is not None
+                else mode_s
+            )
             meta_lbl.setFont(mono_font(10))
             set_tone(meta_lbl, "muted")
             top.addWidget(meta_lbl, 0, Qt.AlignmentFlag.AlignVCenter)

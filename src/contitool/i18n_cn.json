@@ -2698,7 +2698,7 @@
   "Immobilizer passport comparison": "防盗铭牌对比",
   "Compare with file…": "与文件对比…",
   "2 — No keys": "2 — 没有钥匙",
-  "2 km": "2 km",
+  "2 km": "2 公里",
   "Vehicle keys (8 slots & counters)": "车辆钥匙（8 个槽和计数器）",
   "RH850 MCU security (Extra Area)": "RH850 MCU 安全区（Extra Area）",
   "DataFlash not loaded": "未加载 DataFlash",
@@ -3456,7 +3456,7 @@
   "500 kbit/s · Direct CAN 0x714 / 0x77E": "500 kbit/s · 直接 CAN 0x714 / 0x77E",
   "Connect to ECU": "连接控制单元",
   "Steering Lock ELV": "转向锁 ELV",
-  "RAM-Bridge ch0/ch2": "RAM-Bridge ch0/ch2",
+  "RAM-Bridge ch0/ch2": "RAM 桥接 ch0/ch2",
   "Idle": "空闲",
   "Direct connection": "直接连接",
   "Write Dflash…": "写入 Dflash…",
@@ -5800,7 +5800,127 @@
   "Front center console ambient lighting bulb 4: no communication": "前部中控台氛围照明灯泡 4：无通信",
   "Front center console ambient lighting bulb 4: implausible message": "前部中控台氛围照明灯泡 4：不可信报文",
   "Function restriction: From incorrect signature": "功能限制：由于签名不正确",
-  "Load signal terminal DF of Generator: Implausible signal": "发电机端子 DF 负载信号：不可信信号"
+  "Load signal terminal DF of Generator: Implausible signal": "发电机端子 DF 负载信号：不可信信号",
+  "XCP-read GFA matches the provided value": "经 XCP 读取的 GFA 与提供的值一致",
+  "retry after auto-reading 09 BCM GFA also returned 7F 80 02 35": "自动读取 09 BCM 的 GFA 后重试，仍然返回 7F 80 02 35",
+  "No answer to SYNC — is this really a CAN Hacker and is the port free of CarBUS Analyzer?": "SYNC 无应答——这真的是 CAN Hacker 吗？端口是否未被 CarBUS Analyzer 占用？",
+  "CAN Hacker: port closed": "CAN Hacker：端口已关闭",
+  "Reading IDp (ELV MAC) via 0x01B/0x01A requires direct Komfort CAN or a J533 RAM bridge.": "经 0x01B/0x01A 读取 IDp（ELV MAC）需要直接连接 Komfort CAN，或使用 J533 RAM 桥。",
+  "ELV steering bolt is unlocked (0xC3): in SW 0032, 0x01B 'casc' → 0x01A Type 3 (IDp reply) only runs when the bolt is locked (0x5A).": "ELV 锁舌已解锁（0xC3）：在软件 0032 中，0x01B 'casc' → 0x01A Type 3（IDp 应答）仅在锁舌锁止（0x5A）时执行。",
+  "ELV did not reply with 0x01A Type 3 to 0x01B probe (check Komfort CAN / RAM bridge and locked bolt 0x5A).": "ELV 未对 0x01B 探测应答 0x01A Type 3（请检查 Komfort CAN / RAM 桥，以及锁舌是否锁止 0x5A）。",
+  "ELV replied 0x01A Type 3 with status 0x00 — steering bolt is likely unlocked (0xC3) or K_5 / PowerClass did not match.": "ELV 应答了 0x01A Type 3，状态为 0x00——锁舌很可能已解锁（0xC3），或 K_5 / PowerClass 不匹配。",
+  "ELV is locked to a cluster (IDac = 0xAA). Supply the known cluster IDac (4 hex) for read-only IDp read, or allow IDac reset (2E 02E1).": "ELV 已锁定到某块仪表（IDac = 0xAA）。请提供已知的仪表 IDac（4 位十六进制）做只读 IDp，或允许复位 IDac（2E 02E1）。",
+  "ELV did not reply with 0x01A Type 3 to preflight 0x01B probe — IDac reset (2E 02E1) aborted.": "ELV 未对预检 0x01B 探测应答 0x01A Type 3——已中止 IDac 复位（2E 02E1）。",
+  "ELV replied 0x01A Type 3 with status 0x00 (steering bolt unlocked 0xC3 or wrong K_5/PowerClass) — IDac reset (2E 02E1) aborted.": "ELV 应答了 0x01A Type 3，状态为 0x00（锁舌已解锁 0xC3，或 K_5/PowerClass 错误）——已中止 IDac 复位（2E 02E1）。",
+  "Resetting old cluster pairing (2E 02E1: 0xAA → 0x00) before reading IDp…": "正在读取 IDp 之前复位旧的仪表配对（2E 02E1：0xAA → 0x00）…",
+  "ELV did not reply with 0x01A Type 3 during IDp read (check Komfort CAN / RAM bridge and locked bolt 0x5A).": "读取 IDp 期间 ELV 未应答 0x01A Type 3（请检查 Komfort CAN / RAM 桥，以及锁舌是否锁止 0x5A）。",
+  "ELV replied 0x01A Type 3 with status 0x00 — IDp readout via 0x01B/0x01A requires a locked steering bolt (0x5A).": "ELV 应答了 0x01A Type 3，状态为 0x00——经 0x01B/0x01A 读取 IDp 需要锁舌处于锁止（0x5A）。",
+  "Resting EEH RAM scratch buffer was overwritten by Block 33 — performing standard UDS 11 02 KeyOffOnReset to read Block 34 during startup initialization (verified via 22 02F9)…": "静止的 EEH RAM 暂存区被 Block 33 覆盖——正在执行标准 UDS 11 02 KeyOffOnReset，以便在启动初始化期间读取 Block 34（经 22 02F9 确认）…",
+  "To read IDp (ELV MAC) read-only, open a 17 FPK_E cluster dump (or pass --cluster-idac), or use the 'Read IDp…' action.": "要只读 IDp（ELV MAC），请打开一份 17 FPK_E 仪表转储（或传入 --cluster-idac），或使用“读取 IDp…”操作。",
+  "Cluster IDac is unlearned (0x00) — use 'Read IDp…' (or elv read-idp) to recover IDp and automatically restore IDac back to auto-learn (0x00).": "仪表 IDac 未学习（0x00）——请使用“读取 IDp…”（或 elv read-idp）恢复 IDp，并自动把 IDac 恢复为自动学习（0x00）。",
+  "Reading IDp (ELV MAC) via WFS5 0x01B/0x01A behind a gateway requires a Continental 3Q0 907 530 RAM bridge or direct Komfort CAN connection.": "经网关用 WFS5 0x01B/0x01A 读取 IDp（ELV MAC），需要 Continental 3Q0 907 530 RAM 桥，或直接连接 Komfort CAN。",
+  "Reading status & verifying K_5 (22 02F9)": "正在读取状态并校验 K_5（22 02F9）",
+  "Current K_5 failed live 22 02F9 verification — IDp read aborted.": "当前 K_5 未通过实时 22 02F9 校验——已中止 IDp 读取。",
+  "Could not determine PowerClass (DID 0x02ED) for WFS5 handshake.": "无法确定 PowerClass（DID 0x02ED），WFS5 握手无法继续。",
+  "Reading IDp (ELV MAC) via WFS5 0x01B → 0x01A": "正在经 WFS5 0x01B → 0x01A 读取 IDp（ELV MAC）",
+  "Failed to read IDp via WFS5.": "经 WFS5 读取 IDp 失败。",
+  "SL 7 record not found in RAM after S3 timeout — re-staging EEL 0x0063…": "S3 超时后在 RAM 中未找到 SL 7 记录——正在重新暂存 EEL 0x0063…",
+  "13 ACC Radar rejected DID 0x0902 write (2E 09 02, NRC 0x31 requestOutOfRange): this early EV_ACCMRRBoschVW372 firmware does not expose adaptation DID 0x0902 (XcpGate) over UDS. Update radar firmware (FRF) to a supported version for XCP operations or use pure-UDS workflows.": "13 ACC 雷达拒绝写入 DID 0x0902（2E 09 02，NRC 0x31 requestOutOfRange）：此早期 EV_ACCMRRBoschVW372 固件不经 UDS 提供适配 DID 0x0902（XcpGate）。请把雷达固件（FRF）更新到支持的版本后再做 XCP，或改用纯 UDS 流程。",
+  "Verifying programmed sectors via XCP BUILD_CHECKSUM (1 KiB blocks) & changed-byte spot readback…": "正在经 XCP BUILD_CHECKSUM（1 KiB 块）和变更字节抽查回读校验已编程扇区…",
+  "13 ACC Radar did not answer over the J533 RAM bridge (ch2 / ch0 / ch1 / ch4 / ch5) — falling back to native J533 Application-mode UDS + XCP (0x1BFEBA00/01) routing.": "13 ACC 雷达未通过 J533 RAM 桥应答（ch2 / ch0 / ch1 / ch4 / ch5）——改用网关应用程序模式下的原生 UDS + XCP（0x1BFEBA00/01）路由。",
+  "Code Flash sectors were programmed and verified, but the radar did not respond to UDS 10 01 after 11 02 reset. Cycle +12 V bench power and verify link.": "Code Flash 扇区已编程并校验，但雷达在 11 02 复位后未应答 UDS 10 01。请循环台架 +12 V 电源并确认链路。",
+  "Code Flash sector was programmed and verified, but the radar did not respond to UDS 10 01 after 11 02 reset. Cycle +12 V bench power and verify link.": "Code Flash 扇区已编程并校验，但雷达在 11 02 复位后未应答 UDS 10 01。请循环台架 +12 V 电源并确认链路。",
+  "Note on DTC B201200 / 0x201000 (Implausible Data Set / DATASET_MISMATCH): in Bosch MRR firmware this flag is persisted in DFLASH0 (NvM block 0x25) whenever a dataset was uploaded on a bench without J533 vehicle brand/variant CAN frames (Systeminfo_01 / Diagnose_01) or from another vehicle variant, and is masked by AUTOSAR Dem (EnableCondition 0) while CP/SWaP inhibition is active. Once that inhibition clears, the pre-existing flag becomes visible. Re-upload a matching dataset in the vehicle or with a configured J533 gateway on the bus to clear it.": "关于故障码 B201200 / 0x201000（数据集不可信 / DATASET_MISMATCH）的说明：在 Bosch MRR 固件中，只要数据集是在台架上上传、且当时总线上没有 J533 的车辆品牌/变型 CAN 帧（Systeminfo_01 / Diagnose_01），或数据集来自另一种车型，该标志就会保存在 DFLASH0（NvM 块 0x25）中，并在 CP/SWaP 抑制激活时被 AUTOSAR Dem 屏蔽（EnableCondition 0）。抑制解除后，这个原有标志就会显示出来。请在实车中，或在总线上有已配置的 J533 网关时，重新上传匹配的数据集以清除它。",
+  "FBLv recovery mode is running through native J533 gateway routing: gateway forwarding latency may miss a brief cold-boot bootloader window on a boot-looping radar. If UDS 10 02 does not answer, connect directly to the radar's Extended CAN bus (T20 Pin 7 CAN-L / Pin 17 CAN-H).": "FBLv 恢复模式正通过原生 J533 网关路由运行：网关转发延迟可能错过处于启动循环的雷达那一段很短的冷启动引导窗口。若 UDS 10 02 无应答，请直接接到雷达的扩展 CAN（T20 Pin 7 CAN-L / Pin 17 CAN-H）。",
+  "Waiting for FBLv bootloader (polling UDS 10 02) — if the radar does not respond, cycle +12 V power now…": "正在等待 FBLv 引导程序（轮询 UDS 10 02）——若雷达无应答，请现在循环 +12 V 电源…",
+  "13 ACC Radar FBLv bootloader did not respond to UDS 10 02 in recovery mode. Verify +12 V power, 120 Ω termination, and direct Extended CAN wiring.": "13 ACC 雷达的 FBLv 引导程序在恢复模式下未应答 UDS 10 02。请确认 +12 V 电源、120 Ω 终端电阻，以及扩展 CAN 是否直连。",
+  "13 ACC Radar FBLv bootloader did not respond to UDS 10 02 within 30 s in recovery mode. Check +12 V power (cycle power while polling), 120 Ω termination, and direct Extended CAN wiring.": "13 ACC 雷达的 FBLv 引导程序在恢复模式下 30 秒内未应答 UDS 10 02。请检查 +12 V 电源（轮询期间可循环电源）、120 Ω 终端电阻，以及扩展 CAN 是否直连。",
+  "same port, other protocol": "同一端口，另一协议",
+  "ELV (2B) did not reply on 11-bit 0x731 — trying 29-bit UDS 0x17FC0231 → 0x17FE0231…": "ELV（2B）在 11 位 0x731 上无应答——正在尝试 29 位 UDS 0x17FC0231 → 0x17FE0231…",
+  "Single-button MFL hold (--mfl-long-press / --mfl-hold-ms) is not supported by J533 firmware (FUN_c0864 resets the S018 timer on empty 20 ms MFL_01 queue ticks). Standard wheel buttons trigger on press (--mfl-key); for capacitive R buttons use --mfl-key 0x71 or --mfl-key 0x70 --mfl-second-key 0x71 --mfl-second-ring 6.": "单键 MFL 长按（--mfl-long-press / --mfl-hold-ms）不受 J533 固件支持（FUN_c0864 会在空的 20 ms MFL_01 队列节拍上复位 S018 计时器）。普通方向盘按钮在按下时触发（--mfl-key）；电容式 R 按钮请使用 --mfl-key 0x71，或 --mfl-key 0x70 --mfl-second-key 0x71 --mfl-second-ring 6。",
+  "Specify --mfl-second-key and --mfl-second-ring together (e.g. --mfl-second-key 0x71 --mfl-second-ring 6).": "请同时指定 --mfl-second-key 和 --mfl-second-ring（例如 --mfl-second-key 0x71 --mfl-second-ring 6）。",
+  "Specify the CAN Hacker port via --port (e.g. COM7).": "请用 --port 指定 CAN Hacker 端口（例如 COM7）。",
+  "Firmware": "固件",
+  "Serial": "序列号",
+  "Channels": "通道",
+  "channel": "通道",
+  "Built-in 120 Ω terminator per channel:": "各通道的内置 120 Ω 终端电阻：",
+  "120 Ω terminator": "120 Ω 终端电阻",
+  "no terminator": "无终端电阻",
+  "Note: on a vehicle bus the terminator must be OFF — enable it only on the bench.": "注意：在实车总线上终端电阻必须关闭——只在台架上启用。",
+  "Specify either --pflash or --seed10 (not both)": "请只指定 --pflash 或 --seed10 之一（不能同时指定）",
+  "elv read-idp with --reset-idac / --lock-cluster-idac modifies cluster IDac pairing in the 2B ELV module. Pass --yes to confirm.": "elv read-idp 配合 --reset-idac / --lock-cluster-idac 会修改 2B ELV 模块中的仪表 IDac 配对。请加上 --yes 确认。",
+  "CAN Hacker 3.x adapter (canhacker.ru): info and the built-in 120 Ω terminator": "CAN Hacker 3.x 适配器（canhacker.ru）：信息和内置 120 Ω 终端电阻",
+  "Action: info, terminator": "操作：info、terminator",
+  "Adapter port (e.g. COM7)": "适配器端口（例如 COM7）",
+  "Adapter channel (1/2)": "适配器通道（1/2）",
+  "Enable 120 Ω terminator": "启用 120 Ω 终端电阻",
+  "Disable 120 Ω terminator": "关闭 120 Ω 终端电阻",
+  "Root folder for automatic 09 BCM session reports (bcm_report.txt / .json)": "自动保存 09 BCM 会话报告的根目录（bcm_report.txt / .json）",
+  "Action: status, read-dflash, read-idp, adapt, virginize, reset-idac, check-bootloader, clear-dtc, inspect, virginize-dflash, adapt-dflash": "操作：status、read-dflash、read-idp、adapt、virginize、reset-idac、check-bootloader、clear-dtc、inspect、virginize-dflash、adapt-dflash",
+  "Optional path to ELV PFLASH (256 KB or 1 KB 0x3FC00..0x3FFFF sector) to derive a custom seed10": "可选的 ELV PFLASH 路径（256 KB，或 1 KB 的 0x3FC00..0x3FFFF 扇区），用于推导自定义 seed10",
+  "Optional 10-byte EEH seed10 key (20 hex) for custom Data Flash encryption": "可选的 10 字节 EEH seed10 密钥（20 位十六进制），用于自定义 Data Flash 加密",
+  "Optional 2-byte instrument cluster IDac (4 hex; read-only IDp probe in read-dflash / read-idp; omit in adapt-dflash for auto-learn 0x00)": "可选的 2 字节仪表 IDac（4 位十六进制；在 read-dflash / read-idp 中做只读 IDp 探测；adapt-dflash 中省略则使用自动学习 0x00）",
+  "In read-idp allow resetting IDac (2E 02E1) → read IDp → restore auto-learn 0x00 (requires --yes)": "在 read-idp 中允许复位 IDac（2E 02E1）→ 读取 IDp → 恢复自动学习 0x00（需要 --yes）",
+  "In adapt-dflash / read-idp lock (0xAA) the supplied cluster IDac instead of restoring auto-learn 0x00": "在 adapt-dflash / read-idp 中锁定（0xAA）所提供的仪表 IDac，而不是恢复自动学习 0x00",
+  "Enable the adapter's built-in 120 Ω terminator (bench only; OFF in a vehicle)": "启用适配器内置 120 Ω 终端电阻（仅台架；实车上关闭）",
+  "Bus is terminated: by the car via OBD-II, or by an external 120 Ω resistor on the bench (the adapter's built-in terminator is OFF)": "总线已端接：由车辆经 OBD-II 端接，或台架上的外置 120 Ω 电阻（适配器内置终端电阻关闭）",
+  "Enable the adapter's built-in 120 Ω terminator or confirm the bus is terminated": "请启用适配器内置 120 Ω 终端电阻，或确认总线已端接",
+  "Example: 19 (Voice), 23 (VIEW), 0C (Assistants), 25 (Heating), 70 (R)": "例如：19（语音）、23（VIEW）、0C（辅助系统）、25（加热）、70（R）",
+  "Firm R press (0x71) jumps straight to:": "用力按下 R（0x71）直接切换到：",
+  "Standard physical MQB wheel buttons send a single code and switch profiles immediately on press (the gateway firmware's hold timer does not work for MFL frames; VIEW and Assistants also keep their cluster action). Separate short and firm/long press works only on capacitive R / Cupra wheels (codes 0x70 and 0x71) or with an inline LIN module. Cruise-control buttons (SET, RES, Travel Assist) cannot switch profiles.": "普通 MQB 实体方向盘按钮只发送一个代码，并在按下时立即切换驾驶模式（网关固件的保持计时器对 MFL 帧不起作用；VIEW 和辅助系统仍保留仪表上的原有动作）。短按与用力/长按分开，只在电容式 R / Cupra 方向盘（代码 0x70 和 0x71）上可用，或借助外接 LIN 模块。巡航按钮（SET、RES、Travel Assist）不能切换驾驶模式。",
+  "Read automatically during IKA / GFA extraction…": "在提取 IKA / GFA 时自动读取…",
+  "FFB CHANNEL SECRET K_ffb (16 B, NvM 0x02)": "FFB 通道密钥 K_ffb（16 B，NvM 0x02）",
+  "Full 16-byte FFB remote key secret (automatically logged to bcm_report.txt / bcm_report.json)": "完整的 16 字节 FFB 遥控钥匙密钥（自动记入 bcm_report.txt / bcm_report.json）",
+  "Read IDp (ELV MAC) via WFS5 0x01B/0x01A": "经 WFS5 0x01B/0x01A 读取 IDp（ELV MAC）",
+  "Reads ELV's 2-byte partner IDp (ELV MAC) directly over Komfort CAN, confirmed across two independent challenges.": "经 Komfort CAN 直接读取 ELV 的 2 字节伙伴 IDp（ELV MAC），并由两次独立挑战确认。",
+  "<b>Cluster pairing is currently unlearned (<code>IDac = 0x00</code>):</b> ContiTool will run the 2-step <code>0x01B → 0x01A</code> handshake, verify <code>IDp</code>, and automatically restore <code>IDac</code> back to auto-learn (<code>0x00</code>).": "<b>仪表配对当前未学习（<code>IDac = 0x00</code>）：</b> ContiTool 将执行两步 <code>0x01B → 0x01A</code> 握手，校验 <code>IDp</code>，并自动把 <code>IDac</code> 恢复为自动学习（<code>0x00</code>）。",
+  "<b>Read-only mode (0 writes):</b> if you know the paired cluster's <code>IDac</code> (4 hex), enter it below — ELV verifies it and returns <code>IDp</code> with zero ECU writes and zero error counters.<br><b>If <code>IDac</code> is unknown (donor ELV):</b> enable the <code>2E 02E1</code> reset option — ContiTool preflights the bus and locked bolt first, resets <code>IDac</code>, reads <code>IDp</code>, and restores <code>IDac</code> back to auto-learn (<code>0x00</code>).": "<b>只读模式（0 次写入）：</b>若已知配对仪表的 <code>IDac</code>（4 位十六进制），请在下方输入——ELV 会校验它并返回 <code>IDp</code>，不对控制单元做任何写入，也不增加错误计数。<br><b>若 <code>IDac</code> 未知（供体 ELV）：</b>请启用 <code>2E 02E1</code> 复位选项——ContiTool 会先预检总线和锁舌锁止，再复位 <code>IDac</code>、读取 <code>IDp</code>，并把 <code>IDac</code> 恢复为自动学习（<code>0x00</code>）。",
+  "<b>Precondition:</b> steering lock bolt must be <b>locked (<code>0x5A</code>)</b> in <code>Adapted (Mode 2)</code>. If the bolt is unlocked (<code>0xC3</code>), preflight aborts before any writes.": "<b>前提：</b>转向柱锁锁舌必须在 <code>已适配（模式 2）</code> 下处于<b>锁止（<code>0x5A</code>）</b>。若锁舌已解锁（<code>0xC3</code>），预检会在任何写入之前中止。",
+  "<b>Via J533 RAM-Bridge:</b> the gateway temporarily bridges Komfort channel ch0 during the WFS5 exchange.": "<b>经 J533 RAM 桥：</b>网关在 WFS5 交换期间临时桥接 Komfort 通道 ch0。",
+  "Current K_5 is not loaded yet — it will be auto-resolved from Data Flash / RAM.": "当前 K_5 尚未载入——将从 Data Flash / RAM 自动解析。",
+  "4 hex, e.g. A1B2 (optional if resetting IDac)": "4 位十六进制，例如 A1B2（复位 IDac 时可选）",
+  "CLUSTER ID (IDAC, 2 BYTES HEX)": "仪表 ID（IDAC，2 字节十六进制）",
+  "Allow IDac reset (2E 02E1) with auto-restore to 0x00 if IDac is unknown or mismatched": "若 IDac 未知或不匹配，允许复位 IDac（2E 02E1）并自动恢复为 0x00",
+  "Read IDp": "读取 IDp",
+  "Check IDac": "检查 IDac",
+  "Enter IDac or Allow Reset": "请输入 IDac 或允许复位",
+  "Enter the known cluster IDac (4 hex) for read-only readout, or check IDac reset (2E 02E1).": "请输入已知的仪表 IDac（4 位十六进制）做只读，或勾选 IDac 复位（2E 02E1）。",
+  "RAM (02F9)": "RAM（02F9）",
+  "Load PFLASH…": "载入 PFLASH…",
+  "Load PFLASH (256 KB or 1 KB 0x3FC00..0x3FFFF sector) to derive seed10 and decrypt all 47/47 records": "载入 PFLASH（256 KB，或 1 KB 的 0x3FC00..0x3FFFF 扇区），以推导 seed10 并解密全部 47/47 条记录",
+  "Dump AES/CRC error": "转储 AES/CRC 错误",
+  "Read IDp over CAN (WFS5)…": "经 CAN 读取 IDp（WFS5）…",
+  "Load PFLASH (seed10)…": "载入 PFLASH（seed10）…",
+  "Not decrypted (CRC error / custom seed10)": "未解密（CRC 错误 / 自定义 seed10）",
+  "CRC ERR": "CRC 错误",
+  "16-byte immobilizer key recovered from ECU RAM (verified via 02F9)": "已从控制单元 RAM 恢复 16 字节防盗密钥（经 02F9 校验）",
+  "Read IDp…": "读取 IDp…",
+  "Read IDp (ELV MAC) directly via WFS5 0x01B/0x01A": "经 WFS5 0x01B/0x01A 直接读取 IDp（ELV MAC）",
+  "2-byte ID of this ELV verified across two WFS5 0x01B/0x01A challenges": "此 ELV 的 2 字节 ID 已由两次 WFS5 0x01B/0x01A 挑战确认",
+  "VIRGIN TEST UNLOCKS (1108)": "出厂空白测试解锁（1108）",
+  "Load ELV PFLASH (256 KB or 1 KB 0x3FC00..0x3FFFF sector) to derive seed10": "载入 ELV PFLASH（256 KB，或 1 KB 的 0x3FC00..0x3FFFF 扇区）以推导 seed10",
+  "PFLASH Read Error": "PFLASH 读取错误",
+  "ELV PFLASH Parse Error": "ELV PFLASH 解析错误",
+  "PFLASH Does Not Match DFLASH": "PFLASH 与 DFLASH 不匹配",
+  "IDp Read Unavailable": "无法读取 IDp",
+  "Read IDp (ELV MAC) via WFS5": "经 WFS5 读取 IDp（ELV MAC）",
+  "3× copies OK": "3× 副本正常",
+  "3× copies DIFF": "3× 副本不一致",
+  "Reading DataFlash (64 KB) & hardware Blank-Check": "正在读取 DataFlash（64 KB）及硬件 Blank-Check",
+  "Reading DataFlash (64 KB)": "正在读取 DataFlash（64 KB）",
+  "seed10 auto": "seed10 自动",
+  "09 BCM rejected 80 02 with 7F 80 02 35 (provided GFA does not match 09 BCM's stored GFA) — reading actual GFA from 09 BCM via XCP and retrying 80 01 + 80 02…": "09 BCM 拒绝 80 02，返回 7F 80 02 35（提供的 GFA 与 09 BCM 内保存的 GFA 不一致）——正在经 XCP 读取 09 BCM 的实际 GFA，并重试 80 01 + 80 02…",
+  "<b>Encrypted EEH blocks (2, 4, 5, 34) failed CRC-32 (non-standard PFLASH <code>0x0003FC00..0x0003FFFF</code> <code>seed10</code> on this unit).</b> The 64 KB Data Flash dump completed cleanly (unencrypted blocks are valid). <code>K_5</code> was recovered during the post-<code>UDS 11 02</code> startup window and verified via <code>22 02F9</code>. Partner <code>IDp</code> (ELV MAC) was also recovered and verified via WFS5 <code>0x01B/0x01A</code>. Load this unit's PFLASH (256 KB or 1 KB 0x3FC00 sector) for full 47/47 decryption.": "<b>加密 EEH 块（2、4、5、34）CRC-32 失败（此控制单元的 PFLASH <code>0x0003FC00..0x0003FFFF</code> <code>seed10</code> 非标准）。</b> 64 KB Data Flash 转储已正常完成（未加密块有效）。<code>K_5</code> 已在 <code>UDS 11 02</code> 之后的启动窗口期间恢复，并经 <code>22 02F9</code> 校验。 伙伴 <code>IDp</code>（ELV MAC）也已通过 WFS5 <code>0x01B/0x01A</code> 读取并确认。请载入此控制单元的 PFLASH（256 KB 或 1 KB 的 0x3FC00 扇区）以完整解密 47/47。",
+  "<b>Encrypted EEH blocks (2, 4, 5, 34) failed CRC-32 (non-standard PFLASH <code>0x0003FC00..0x0003FFFF</code> <code>seed10</code> on this unit).</b> The 64 KB Data Flash dump completed cleanly (unencrypted blocks are valid). <code>K_5</code> was recovered during the post-<code>UDS 11 02</code> startup window and verified via <code>22 02F9</code>. Partner <code>IDp</code> (ELV MAC) can be read over CAN via “Read IDp…” (read-only with known <code>IDac</code>, or via <code>2E 02E1</code> reset with auto-restore to <code>0x00</code>). Load this unit's PFLASH (256 KB or 1 KB 0x3FC00 sector) for full 47/47 decryption.": "<b>加密 EEH 块（2、4、5、34）CRC-32 失败（此控制单元的 PFLASH <code>0x0003FC00..0x0003FFFF</code> <code>seed10</code> 非标准）。</b> 64 KB Data Flash 转储已正常完成（未加密块有效）。<code>K_5</code> 已在 <code>UDS 11 02</code> 之后的启动窗口期间恢复，并经 <code>22 02F9</code> 校验。 伙伴 <code>IDp</code>（ELV MAC）可经 CAN 用“读取 IDp…”读取（已知 <code>IDac</code> 时只读，或经 <code>2E 02E1</code> 复位并自动恢复为 <code>0x00</code>）。请载入此控制单元的 PFLASH（256 KB 或 1 KB 的 0x3FC00 扇区）以完整解密 47/47。",
+  "<b>Encrypted EEH blocks (2, 4, 5, 34) failed CRC-32 (non-standard PFLASH <code>0x0003FC00..0x0003FFFF</code> <code>seed10</code> on this unit).</b> The 64 KB Data Flash dump completed cleanly (unencrypted blocks are valid). <code>K_5</code> was recovered from ECU RAM and verified via <code>22 02F9</code>. Partner <code>IDp</code> (ELV MAC) was also recovered and verified via WFS5 <code>0x01B/0x01A</code>. Load this unit's PFLASH (256 KB or 1 KB 0x3FC00 sector) for full 47/47 decryption.": "<b>加密 EEH 块（2、4、5、34）CRC-32 失败（此控制单元的 PFLASH <code>0x0003FC00..0x0003FFFF</code> <code>seed10</code> 非标准）。</b> 64 KB Data Flash 转储已正常完成（未加密块有效）。<code>K_5</code> 已从控制单元 RAM 恢复，并经 <code>22 02F9</code> 校验。 伙伴 <code>IDp</code>（ELV MAC）也已通过 WFS5 <code>0x01B/0x01A</code> 读取并确认。请载入此控制单元的 PFLASH（256 KB 或 1 KB 的 0x3FC00 扇区）以完整解密 47/47。",
+  "<b>Encrypted EEH blocks (2, 4, 5, 34) failed CRC-32 (non-standard PFLASH <code>0x0003FC00..0x0003FFFF</code> <code>seed10</code> on this unit).</b> The 64 KB Data Flash dump completed cleanly (unencrypted blocks are valid). <code>K_5</code> was recovered from ECU RAM and verified via <code>22 02F9</code>. Partner <code>IDp</code> (ELV MAC) can be read over CAN via “Read IDp…” (read-only with known <code>IDac</code>, or via <code>2E 02E1</code> reset with auto-restore to <code>0x00</code>). Load this unit's PFLASH (256 KB or 1 KB 0x3FC00 sector) for full 47/47 decryption.": "<b>加密 EEH 块（2、4、5、34）CRC-32 失败（此控制单元的 PFLASH <code>0x0003FC00..0x0003FFFF</code> <code>seed10</code> 非标准）。</b> 64 KB Data Flash 转储已正常完成（未加密块有效）。<code>K_5</code> 已从控制单元 RAM 恢复，并经 <code>22 02F9</code> 校验。 伙伴 <code>IDp</code>（ELV MAC）可经 CAN 用“读取 IDp…”读取（已知 <code>IDac</code> 时只读，或经 <code>2E 02E1</code> 复位并自动恢复为 <code>0x00</code>）。请载入此控制单元的 PFLASH（256 KB 或 1 KB 的 0x3FC00 扇区）以完整解密 47/47。",
+  "<b>Encrypted EEH blocks (2, 4, 5, 34) failed CRC-32 (non-standard PFLASH <code>0x0003FC00..0x0003FFFF</code> <code>seed10</code> on this unit).</b> The 64 KB Data Flash dump completed cleanly (unencrypted blocks are valid), but AES decryption failed CRC-32 verification. <code>K_5</code> and encrypted fields (IDp, IDac, counters) are withheld to prevent corrupted output. Load this unit's PFLASH for full 47/47 decryption, or enter a known <code>K_5</code> from the cluster (<code>17 FPK_E</code> / immo) manually on the “Adaptation & Reset” tab.": "<b>加密 EEH 块（2、4、5、34）CRC-32 失败（此控制单元的 PFLASH <code>0x0003FC00..0x0003FFFF</code> <code>seed10</code> 非标准）。</b> 64 KB Data Flash 转储已正常完成（未加密块有效），但 AES 解密未通过 CRC-32 校验。<code>K_5</code> 和加密字段（IDp、IDac、计数器）已隐藏，以免输出损坏的数据。请载入此控制单元的 PFLASH 以完整解密 47/47，或在“适配与复位”页手动输入来自仪表的已知 <code>K_5</code>（<code>17 FPK_E</code> / 防盗）。",
+  "<b>Encrypted EEH blocks (2, 4, 5, 34) failed CRC-32 (non-standard PFLASH <code>0x0003FC00..0x0003FFFF</code> <code>seed10</code> on this unit).</b> The 32 KB CAN Data Flash transfer completed cleanly (unencrypted blocks are valid). <code>K_5</code> was recovered during the post-<code>UDS 11 02</code> startup window and verified via <code>22 02F9</code>. Partner <code>IDp</code> (ELV MAC) was also recovered and verified via WFS5 <code>0x01B/0x01A</code>. Load this unit's PFLASH (256 KB or 1 KB 0x3FC00 sector) for full 47/47 decryption.": "<b>加密 EEH 块（2、4、5、34）CRC-32 失败（此控制单元的 PFLASH <code>0x0003FC00..0x0003FFFF</code> <code>seed10</code> 非标准）。</b> 32 KB CAN Data Flash 传输已正常完成（未加密块有效）。<code>K_5</code> 已在 <code>UDS 11 02</code> 之后的启动窗口期间恢复，并经 <code>22 02F9</code> 校验。 伙伴 <code>IDp</code>（ELV MAC）也已通过 WFS5 <code>0x01B/0x01A</code> 读取并确认。请载入此控制单元的 PFLASH（256 KB 或 1 KB 的 0x3FC00 扇区）以完整解密 47/47。",
+  "<b>Encrypted EEH blocks (2, 4, 5, 34) failed CRC-32 (non-standard PFLASH <code>0x0003FC00..0x0003FFFF</code> <code>seed10</code> on this unit).</b> The 32 KB CAN Data Flash transfer completed cleanly (unencrypted blocks are valid). <code>K_5</code> was recovered during the post-<code>UDS 11 02</code> startup window and verified via <code>22 02F9</code>. Partner <code>IDp</code> (ELV MAC) can be read over CAN via “Read IDp…” (read-only with known <code>IDac</code>, or via <code>2E 02E1</code> reset with auto-restore to <code>0x00</code>). Load this unit's PFLASH (256 KB or 1 KB 0x3FC00 sector) for full 47/47 decryption.": "<b>加密 EEH 块（2、4、5、34）CRC-32 失败（此控制单元的 PFLASH <code>0x0003FC00..0x0003FFFF</code> <code>seed10</code> 非标准）。</b> 32 KB CAN Data Flash 传输已正常完成（未加密块有效）。<code>K_5</code> 已在 <code>UDS 11 02</code> 之后的启动窗口期间恢复，并经 <code>22 02F9</code> 校验。 伙伴 <code>IDp</code>（ELV MAC）可经 CAN 用“读取 IDp…”读取（已知 <code>IDac</code> 时只读，或经 <code>2E 02E1</code> 复位并自动恢复为 <code>0x00</code>）。请载入此控制单元的 PFLASH（256 KB 或 1 KB 的 0x3FC00 扇区）以完整解密 47/47。",
+  "<b>Encrypted EEH blocks (2, 4, 5, 34) failed CRC-32 (non-standard PFLASH <code>0x0003FC00..0x0003FFFF</code> <code>seed10</code> on this unit).</b> The 32 KB CAN Data Flash transfer completed cleanly (unencrypted blocks are valid). <code>K_5</code> was recovered from ECU RAM and verified via <code>22 02F9</code>. Partner <code>IDp</code> (ELV MAC) was also recovered and verified via WFS5 <code>0x01B/0x01A</code>. Load this unit's PFLASH (256 KB or 1 KB 0x3FC00 sector) for full 47/47 decryption.": "<b>加密 EEH 块（2、4、5、34）CRC-32 失败（此控制单元的 PFLASH <code>0x0003FC00..0x0003FFFF</code> <code>seed10</code> 非标准）。</b> 32 KB CAN Data Flash 传输已正常完成（未加密块有效）。<code>K_5</code> 已从控制单元 RAM 恢复，并经 <code>22 02F9</code> 校验。 伙伴 <code>IDp</code>（ELV MAC）也已通过 WFS5 <code>0x01B/0x01A</code> 读取并确认。请载入此控制单元的 PFLASH（256 KB 或 1 KB 的 0x3FC00 扇区）以完整解密 47/47。",
+  "<b>Encrypted EEH blocks (2, 4, 5, 34) failed CRC-32 (non-standard PFLASH <code>0x0003FC00..0x0003FFFF</code> <code>seed10</code> on this unit).</b> The 32 KB CAN Data Flash transfer completed cleanly (unencrypted blocks are valid). <code>K_5</code> was recovered from ECU RAM and verified via <code>22 02F9</code>. Partner <code>IDp</code> (ELV MAC) can be read over CAN via “Read IDp…” (read-only with known <code>IDac</code>, or via <code>2E 02E1</code> reset with auto-restore to <code>0x00</code>). Load this unit's PFLASH (256 KB or 1 KB 0x3FC00 sector) for full 47/47 decryption.": "<b>加密 EEH 块（2、4、5、34）CRC-32 失败（此控制单元的 PFLASH <code>0x0003FC00..0x0003FFFF</code> <code>seed10</code> 非标准）。</b> 32 KB CAN Data Flash 传输已正常完成（未加密块有效）。<code>K_5</code> 已从控制单元 RAM 恢复，并经 <code>22 02F9</code> 校验。 伙伴 <code>IDp</code>（ELV MAC）可经 CAN 用“读取 IDp…”读取（已知 <code>IDac</code> 时只读，或经 <code>2E 02E1</code> 复位并自动恢复为 <code>0x00</code>）。请载入此控制单元的 PFLASH（256 KB 或 1 KB 的 0x3FC00 扇区）以完整解密 47/47。",
+  "<b>Encrypted EEH blocks (2, 4, 5, 34) failed CRC-32 (non-standard PFLASH <code>0x0003FC00..0x0003FFFF</code> <code>seed10</code> on this unit).</b> The 32 KB CAN Data Flash transfer completed cleanly (unencrypted blocks are valid), but AES decryption failed CRC-32 verification. <code>K_5</code> and encrypted fields (IDp, IDac, counters) are withheld to prevent corrupted output. Load this unit's PFLASH for full 47/47 decryption, or enter a known <code>K_5</code> from the cluster (<code>17 FPK_E</code> / immo) manually on the “Adaptation & Reset” tab.": "<b>加密 EEH 块（2、4、5、34）CRC-32 失败（此控制单元的 PFLASH <code>0x0003FC00..0x0003FFFF</code> <code>seed10</code> 非标准）。</b> 32 KB CAN Data Flash 传输已正常完成（未加密块有效），但 AES 解密未通过 CRC-32 校验。<code>K_5</code> 和加密字段（IDp、IDac、计数器）已隐藏，以免输出损坏的数据。请载入此控制单元的 PFLASH 以完整解密 47/47，或在“适配与复位”页手动输入来自仪表的已知 <code>K_5</code>（<code>17 FPK_E</code> / 防盗）。"
  },
  "templates": [
   {
@@ -7409,7 +7529,7 @@
   },
   {
    "en": "odometer ({0} km)",
-   "cn": "里程（{0} km）"
+   "cn": "里程（{0} 公里）"
   },
   {
    "en": "Expected CRC-32 (0x68): A={0} • B={1}",
@@ -7769,7 +7889,7 @@
   },
   {
    "en": "{0} W",
-   "cn": "{0} W"
+   "cn": "{0} 瓦"
   },
   {
    "en": "No ECU answered on CAN (probed: {0}). Check +12 V power, ground, CAN-H / CAN-L (gateway T20: Pin 19 and Pin 9; cluster T18: Pin 18 and Pin 17) and that 120 Ω CAN termination is on (see “Pinout”).",
@@ -8445,7 +8565,7 @@
   },
   {
    "en": "{0} km",
-   "cn": "{0} km"
+   "cn": "{0} 公里"
   },
   {
    "en": "DataFlash parse error: {0}",
@@ -8753,7 +8873,7 @@
   },
   {
    "en": "{0} · {1}s",
-   "cn": "{0} · {1}s"
+   "cn": "{0} · {1} 秒"
   },
   {
    "en": "Error loading MRR file: {0}",
@@ -9138,6 +9258,290 @@
   {
    "en": "DataFlash has {0} certificate(s) for another ECU (foreign VCRN). Rebuild them via “Configure SWaP features…”.",
    "cn": "DataFlash 中有 {0} 个属于其他控制单元的证书（外来 VCRN）。请通过“配置 SWaP 功能…”重建。"
+  },
+  {
+   "en": "Could not create 09 BCM session folder ({0}) — continuing without report auto-save.",
+   "cn": "无法创建 09 BCM 会话文件夹（{0}）——继续，但不自动保存报告。"
+  },
+  {
+   "en": "09 BCM report saved: {0}",
+   "cn": "09 BCM 报告已保存：{0}"
+  },
+  {
+   "en": "Could not save 09 BCM report to disk ({0}).",
+   "cn": "无法将 09 BCM 报告保存到磁盘（{0}）。"
+  },
+  {
+   "en": "Stage 2 did not load Crypto Job 3 descriptor into queue0 @ 0x{0} (got: {1}, expected: {2}, state @ 0x{3}: {4})",
+   "cn": "第 2 阶段未把 Crypto Job 3 描述符载入 queue0 @ 0x{0}（得到：{1}，期望：{2}，状态 @ 0x{3}：{4}）"
+  },
+  {
+   "en": "Could not save pre-wipe FFB backup to disk before WFS 80 01 ({0}).",
+   "cn": "在 WFS 80 01 之前无法把擦除前的 FFB 备份保存到磁盘（{0}）。"
+  },
+  {
+   "en": "09 BCM keys read, but could not write bcm_keys.json ({0}).",
+   "cn": "已读取 09 BCM 密钥，但无法写入 bcm_keys.json（{0}）。"
+  },
+  {
+   "en": "WARNING: new IKA={0} was ALREADY written to 09 BCM (2E 00BE), but GFA write (2E 00BD) failed: {1}. Keep this new IKA and use it as Current IKA when retrying the GFA write!",
+   "cn": "警告：新 IKA={0} 已经写入 09 BCM（2E 00BE），但 GFA 写入（2E 00BD）失败：{1}。请保留这个新 IKA，并在重试 GFA 写入时把它用作当前 IKA！"
+  },
+  {
+   "en": "09 BCM rejected 80 02 FFB key records with 7F 80 02 35 (NRC 0x35 invalidKey — CRC-32 decryption mismatch inside BCM){0}. This means the GFA key used to encrypt step 80 01 does not match the actual GFA currently stored inside 09 BCM (common with a donor BCM or cluster 17, or active Component Protection). Clear the GFA field to auto-read 09 BCM's actual GFA via XCP, or synchronize 09 BCM GFA to cluster 17 first (2E 00BD).",
+   "cn": "09 BCM 拒绝了 80 02 FFB 钥匙记录，返回 7F 80 02 35（NRC 0x35 invalidKey — BCM 内部 CRC-32 解密不一致）{0}。这表示用于加密步骤 80 01 的 GFA 密钥与 09 BCM 内当前保存的 GFA 不一致（常见于供体 BCM 或仪表 17，或组件保护处于激活）。请清空 GFA 字段，以便经 XCP 自动读取 09 BCM 的实际 GFA，或先把 09 BCM 的 GFA 同步到仪表 17（2E 00BD）。"
+  },
+  {
+   "en": "The J533 gateway could not send the stream on {0}: a frame got no ACK and the rest was dropped. Check the ECU power and bus wiring, and verify that the target ECU is connected specifically to the gateway's {1} sub-bus rather than directly onto Diag CAN (ch3) alongside the gateway.",
+   "cn": "J533 网关无法在 {0} 上发送数据流：有一帧未得到 ACK，其余帧被丢弃。请检查控制单元电源和总线接线，并确认目标控制单元接在网关的 {1} 子总线上，而不是和网关一起直接接在诊断 CAN（ch3）上。"
+  },
+  {
+   "en": "Could not open CAN Hacker port “{0}”: {1}",
+   "cn": "无法打开 CAN Hacker 端口“{0}”：{1}"
+  },
+  {
+   "en": "Channel {0} did not accept the built-in 120 Ω terminator ({1}). Turn it off: contitool canhacker terminator --off",
+   "cn": "通道 {0} 不接受内置 120 Ω 终端电阻（{1}）。请关闭它：contitool canhacker terminator --off"
+  },
+  {
+   "en": "Timeout waiting for command 0x{0}",
+   "cn": "等待命令 0x{0} 超时"
+  },
+  {
+   "en": "Adapter returned ERROR for 0x{0}: {1}",
+   "cn": "适配器对 0x{0} 返回 ERROR：{1}"
+  },
+  {
+   "en": "Unknown bitrate {0}, available: {1}",
+   "cn": "未知波特率 {0}，可用：{1}"
+  },
+  {
+   "en": "Unexpected TERMINATOR response: 0x{0}",
+   "cn": "TERMINATOR 响应异常：0x{0}"
+  },
+  {
+   "en": "Invalid DID 0x02E0 challenge: {0}",
+   "cn": "DID 0x02E0 挑战无效：{0}"
+  },
+  {
+   "en": "WFS5 0x01B/0x01A handshake requires Adapted mode (Mode 2); current mode: {0}.",
+   "cn": "WFS5 0x01B/0x01A 握手需要已适配模式（模式 2）；当前模式：{0}。"
+  },
+  {
+   "en": "Supplied IDac ({0}) did not match the cluster paired to this ELV (0x01A status: 0x{1}).",
+   "cn": "提供的 IDac（{0}）与此 ELV 配对的仪表不一致（0x01A 状态：0x{1}）。"
+  },
+  {
+   "en": "Failed to restore IDac back to auto-learn (0x00) after reading IDp: {0}",
+   "cn": "读取 IDp 后未能把 IDac 恢复为自动学习（0x00）：{0}"
+  },
+  {
+   "en": "Could not verify IDp via 0x01B/0x01A handshake (0x01A status: {0}).",
+   "cn": "无法经 0x01B/0x01A 握手确认 IDp（0x01A 状态：{0}）。"
+  },
+  {
+   "en": "ELV rejected UDS 11 02 KeyOffOnReset (NRC 0x{0}) — post-reset Block 34 read skipped (check: engine stopped, vehicle speed = 0).",
+   "cn": "ELV 拒绝 UDS 11 02 KeyOffOnReset（NRC 0x{0}）——已跳过复位后的 Block 34 读取（请确认：发动机已停止，车速 = 0）。"
+  },
+  {
+   "en": "DFLASH integrity check failed ({0}/{1} CRCs) — {2}",
+   "cn": "DFLASH 完整性检查失败（{0}/{1} 个 CRC）——{2}"
+  },
+  {
+   "en": "{0} AES-encrypted blocks could not be decrypted due to a custom seed10 — supply the known cluster K_5 (or --current-k5).",
+   "cn": "有 {0} 个 AES 加密块因自定义 seed10 无法解密——请提供已知的仪表 K_5（或 --current-k5）。"
+  },
+  {
+   "en": "Applied PFLASH/explicit seed10 ({0}) — decryption and CRCs verified ({1}/{2})",
+   "cn": "已应用 PFLASH/显式 seed10（{0}）——解密与 CRC 已校验（{1}/{2}）"
+  },
+  {
+   "en": "Non-default uniform seed10 ({0}) auto-detected and verified ({1}/{2} CRCs)",
+   "cn": "已自动检出并确认非默认统一 seed10（{0}）（{1}/{2} 个 CRC）"
+  },
+  {
+   "en": "Encrypted Data Flash blocks failed CRC-32 ({0}/{1} CRCs) due to a custom PFLASH seed10 key.",
+   "cn": "加密 Data Flash 块 CRC-32 失败（{0}/{1} 个 CRC），原因是自定义 PFLASH seed10 密钥。"
+  },
+  {
+   "en": "K_5 (Block 34) recovered from RAM during post-UDS 11 02 startup window (resets: {0}, {1}) and confirmed via 22 02F9 MAC ({2}).",
+   "cn": "已在 UDS 11 02 之后的启动窗口从 RAM 恢复 K_5（Block 34）（复位：{0}，{1}），并经 22 02F9 MAC 确认（{2}）。"
+  },
+  {
+   "en": "K_5 (Block 34) recovered from live EEH RAM buffer ({0}) and confirmed via 22 02F9 MAC ({1}).",
+   "cn": "已从当前 EEH RAM 缓冲区（{0}）恢复 K_5（Block 34），并经 22 02F9 MAC 确认（{1}）。"
+  },
+  {
+   "en": "IDp (ELV MAC) = {0} and IDac = {1} recovered read-only via WFS5 0x01B/0x01A (confirmed across two independent challenges).",
+   "cn": "IDp（ELV MAC）= {0}，IDac = {1}，已经 WFS5 0x01B/0x01A 只读恢复（两次独立挑战结果一致）。"
+  },
+  {
+   "en": "32 KB Data Flash read succeeded ({0}/{1} CRCs): unencrypted blocks are valid, while AES-encrypted blocks (2, 4, 5, 34) could not be decrypted because PFLASH 0x0003FC00..0x0003FFFF on this ELV uses a custom non-uniform seed10 (K_5, IDp, IDac, and Block 2 counters are withheld and 22 02F9 verification was skipped).",
+   "cn": "32 KB Data Flash 读取成功（{0}/{1} 个 CRC）：未加密块有效，而 AES 加密块（2、4、5、34）无法解密，因为此 ELV 的 PFLASH 0x0003FC00..0x0003FFFF 使用了自定义非统一 seed10（已隐藏 K_5、IDp、IDac 和 Block 2 计数器，并跳过了 22 02F9 校验）。"
+  },
+  {
+   "en": "IDp (ELV MAC) = {0} confirmed across two independent WFS5 0x01B/0x01A challenges.",
+   "cn": "IDp（ELV MAC）= {0}，两次独立的 WFS5 0x01B/0x01A 挑战结果一致。"
+  },
+  {
+   "en": "Data Flash backup read ({0}/{1} CRCs): unencrypted blocks are valid while AES blocks use a custom seed10 — continuing with explicitly supplied K_5 (verified live via 22 02F9).",
+   "cn": "Data Flash 备份读取（{0}/{1} 个 CRC）：未加密块有效，AES 块使用自定义 seed10——继续使用显式提供的 K_5（已经 22 02F9 实时校验）。"
+  },
+  {
+   "en": "Current K_5 recovered from ECU RAM ({0}) and verified via 22 02F9.",
+   "cn": "已从控制单元 RAM 恢复当前 K_5（{0}），并经 22 02F9 校验。"
+  },
+  {
+   "en": "IDp (ELV MAC) = {0} auto-recovered via WFS5 0x01B/0x01A (IDac restored to auto-learn 0x00).",
+   "cn": "IDp（ELV MAC）= {0}，已经 WFS5 0x01B/0x01A 自动恢复（IDac 已恢复为自动学习 0x00）。"
+  },
+  {
+   "en": "Starting CAN network keepalive (NM 1B000010 + 3C0/663/585/3BE) and waking cluster ({0} s)…",
+   "cn": "正在启动 CAN 网络保活（NM 1B000010 + 3C0/663/585/3BE）并唤醒仪表（{0} 秒）…"
+  },
+  {
+   "en": "Instrument cluster {0} rejected the frame stream on 0x1BFCA2EE ({1}: {2}). Possible CAN adapter frame loss or incompatible firmware revision.",
+   "cn": "仪表 {0} 拒绝了 0x1BFCA2EE 上的帧流（{1}：{2}）。可能是 CAN 适配器丢帧，或固件版本不兼容。"
+  },
+  {
+   "en": "Waiting for FD11 timer readiness (~{0} s, 2E FD11 0E → 00 00 00)…",
+   "cn": "正在等待 FD11 计时就绪（约 {0} 秒，2E FD11 0E → 00 00 00）…"
+  },
+  {
+   "en": "FD11 timer: ~{0} s remaining ({1})…",
+   "cn": "FD11 计时：剩余约 {0} 秒（{1}）…"
+  },
+  {
+   "en": "FD11 delay timer did not expire within {0} s (2E FD11 0E: {1}{2}). Wait for the timer to expire with ignition (KL15) ON and retry.",
+   "cn": "FD11 延时未在 {0} 秒内结束（2E FD11 0E：{1}{2}）。请保持 15号电打开，等待计时结束后再试。"
+  },
+  {
+   "en": "Skipping 2E FD11 04 during staging: cluster returned timer placeholder ({0}).",
+   "cn": "暂存期间跳过 2E FD11 04：仪表返回了计时占位（{0}）。"
+  },
+  {
+   "en": "FD11 timer already active — reused staged SL 7 record @ 0x{0} (CRC32=0x{1}), skipping duplicate staging.",
+   "cn": "FD11 计时已在进行——复用已暂存的 SL 7 记录 @ 0x{0}（CRC32=0x{1}），跳过重复暂存。"
+  },
+  {
+   "en": "Cluster returned FD11 timer placeholder ({0}) — waiting for readiness and retrying 2E FD11 03…",
+   "cn": "仪表返回了 FD11 计时占位（{0}）——正在等待就绪并重试 2E FD11 03…"
+  },
+  {
+   "en": "FD11 delay timer is still active: 2E FD11 03 returned placeholder {0}. Wait for the timer to expire with ignition (KL15) ON and retry.",
+   "cn": "FD11 延时仍在进行：2E FD11 03 返回占位 {0}。请保持 15号电打开，等待计时结束后再试。"
+  },
+  {
+   "en": "Enabling XcpGate (DID 0x0902 = 0x08) over UDS (Login {0})…",
+   "cn": "正在经 UDS 启用 XcpGate（DID 0x0902 = 0x08）（Login {0}）…"
+  },
+  {
+   "en": "Post-write XCP BUILD_CHECKSUM mismatch at 0x{0} ({1} B): got 0x{2}, expected 0x{3}.",
+   "cn": "写入后 XCP BUILD_CHECKSUM 不一致，地址 0x{0}（{1} B）：得到 0x{2}，期望 0x{3}。"
+  },
+  {
+   "en": "Fast 0x77E burst read unavailable ({0}) — falling back to standard XCP SHORT_UPLOAD…",
+   "cn": "快速 0x77E 突发读取不可用（{0}）——改用标准 XCP SHORT_UPLOAD…"
+  },
+  {
+   "en": "Fast 0x77E read unavailable during post-write verification ({0}) — verifying via XCP BUILD_CHECKSUM + changed-byte spot readback…",
+   "cn": "写入后校验时快速 0x77E 读取不可用（{0}）——改用 XCP BUILD_CHECKSUM 和变更字节抽查回读…"
+  },
+  {
+   "en": "13 ACC Radar {0}{1} belongs to an unsupported radar platform (not Bosch MRR1Plus / MRRevo14F). Bosch MRR XCP (0x1BFEBA00), XcpGate activation (Login 24085), memory reads, and CP/SWaP patching apply only to Bosch MRR1Plus (3Q0) and MRRevo14F (5Q0 / 3QF) on MPC5674K / MPC5675K. Only UDS passport, status, and DTC reading is available for this unit.",
+   "cn": "13 ACC 雷达 {0}{1} 属于不受支持的雷达平台（不是 Bosch MRR1Plus / MRRevo14F）。Bosch MRR XCP（0x1BFEBA00）、XcpGate 激活（Login 24085）、存储器读取以及 CP/SWaP 修补仅适用于 MPC5674K / MPC5675K 上的 Bosch MRR1Plus（3Q0）和 MRRevo14F（5Q0 / 3QF）。此控制单元只能做 UDS 身份信息、状态和故障码读取。"
+  },
+  {
+   "en": "KS_State_AuthSuccess did not reset DID 0x03DE: SRAM={0}, UDS={1}. Check KS state and retry.",
+   "cn": "KS_State_AuthSuccess 未能复位 DID 0x03DE：SRAM={0}，UDS={1}。请检查 KS 状态后重试。"
+  },
+  {
+   "en": "Code Flash was programmed and verified, but DID 0x03DE was not reset (SRAM={0}, UDS={1}). Do not reflash the sectors: use the standalone CP counter reset.",
+   "cn": "Code Flash 已编程并校验，但 DID 0x03DE 未复位（SRAM={0}，UDS={1}）。不要重新刷写这些扇区：请使用单独的 CP 计数器复位。"
+  },
+  {
+   "en": "The FBL bootloader rejected EraseMemory ({0}). Application Flash was NOT erased — check +12 V supply voltage (12.5–13.8 V), verify that the Uflash bootloader matches this firmware, or program the image via “Write backup…”.",
+   "cn": "FBL 引导程序拒绝了 EraseMemory（{0}）。应用程序闪存未被擦除——请检查 +12 V 供电电压（12.5–13.8 V），确认 Uflash 引导程序与此固件匹配，或通过“写入备份…”编程该镜像。"
+  },
+  {
+   "en": "Channel {0} has no built-in 120 Ω terminator.",
+   "cn": "通道 {0} 没有内置 120 Ω 终端电阻。"
+  },
+  {
+   "en": "Channel {0}: 120 Ω terminator {1}",
+   "cn": "通道 {0}：120 Ω 终端电阻 {1}"
+  },
+  {
+   "en": "Unsupported ELV PFLASH size: {0} bytes (expected {1} B full PFLASH or {2} B 0x3FC00..0x3FFFF seed sector)",
+   "cn": "不支持的 ELV PFLASH 大小：{0} 字节（期望完整 PFLASH 为 {1} B，或 0x3FC00..0x3FFFF 种子扇区为 {2} B）"
+  },
+  {
+   "en": "Invalid Kombi DataFlash dump ({0} B): expected 32,768 B (physical DataFlash), 65,536 B (Dflash.bin / V850 programmer dump), or 9,533 / 8,334 / 8,321 B (EelLogical.bin).",
+   "cn": "Kombi DataFlash 转储无效（{0} B）：期望 32,768 B（物理 DataFlash）、65,536 B（Dflash.bin / V850 编程器转储），或 9,533 / 8,334 / 8,321 B（EelLogical.bin）。"
+  },
+  {
+   "en": "report · {0}/{1} ERR",
+   "cn": "报告 · {0}/{1} 错误"
+  },
+  {
+   "en": "Could not open PFLASH file:\n{0}",
+   "cn": "无法打开 PFLASH 文件：\n{0}"
+  },
+  {
+   "en": "The seed10 derived from {0} failed CRC-32 verification on the loaded Data Flash — this PFLASH likely belongs to a different ELV control unit.",
+   "cn": "从 {0} 推导的 seed10 未通过已加载 Data Flash 的 CRC-32 校验——这份 PFLASH 很可能属于另一个 ELV 控制单元。"
+  },
+  {
+   "en": "Loaded PFLASH {0} (seed10: {1}) — Data Flash decryption updated.",
+   "cn": "已载入 PFLASH {0}（seed10：{1}）——Data Flash 解密已更新。"
+  },
+  {
+   "en": "IDp (ELV MAC) = {0} read and verified via WFS5 0x01B/0x01A.",
+   "cn": "IDp（ELV MAC）= {0}，已经 WFS5 0x01B/0x01A 读取并校验。"
+  },
+  {
+   "en": "ELV adapted to vehicle successfully (2E 02E2){0}.",
+   "cn": "ELV 已成功适配到车辆（2E 02E2）{0}。"
+  },
+  {
+   "en": "Cluster link (IDac) reset to auto-learn{0}.",
+   "cn": "仪表关联（IDac）已复位为自动学习{0}。"
+  },
+  {
+   "en": "seed10 PFLASH: {0}",
+   "cn": "seed10 PFLASH：{0}"
+  },
+  {
+   "en": "seed10 auto: {0}",
+   "cn": "seed10 自动：{0}"
+  },
+  {
+   "en": "IDp WFS5: {0} (0x01B/0x01A)",
+   "cn": "IDp WFS5：{0}（0x01B/0x01A）"
+  },
+  {
+   "en": "02F9 MAC: {0} (match)",
+   "cn": "02F9 MAC：{0}（一致）"
+  },
+  {
+   "en": "02F9 MAC: {0} (match) (RAM K_5)",
+   "cn": "02F9 MAC：{0}（一致）（RAM K_5）"
+  },
+  {
+   "en": "02F9 MAC: {0} (match) (RAM K_5 · 11 02)",
+   "cn": "02F9 MAC：{0}（一致）（RAM K_5 · 11 02）"
+  },
+  {
+   "en": "02F9 MAC: {0} (MISMATCH)",
+   "cn": "02F9 MAC：{0}（不一致）"
+  },
+  {
+   "en": "02F9 MAC: {0} (MISMATCH) (RAM K_5)",
+   "cn": "02F9 MAC：{0}（不一致）（RAM K_5）"
+  },
+  {
+   "en": "02F9 MAC: {0} (MISMATCH) (RAM K_5 · 11 02)",
+   "cn": "02F9 MAC：{0}（不一致）（RAM K_5 · 11 02）"
   }
  ]
 }

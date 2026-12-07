@@ -2526,17 +2526,26 @@ class ElvScreen(QWidget):
             if show_seed10:
                 if self._active_seed10 is not None:
                     s10_hex = self._active_seed10.hex().upper()
-                    lbl_s10 = QLabel(f"seed10 PFLASH: {s10_hex}")
+                    lbl_s10 = QLabel(tr(f"seed10 PFLASH: {s10_hex}", f"seed10 PFLASH: {s10_hex}"))
                     if self._pflash_path is not None:
                         lbl_s10.setToolTip(str(self._pflash_path))
                 else:
                     s10_hex = str((parsed or {}).get("seed10_hex") or "")
-                    lbl_s10 = QLabel(f"seed10 auto: {s10_hex}" if s10_hex else "seed10 auto")
+                    lbl_s10 = QLabel(
+                        tr(f"seed10 auto: {s10_hex}", f"seed10 auto: {s10_hex}")
+                        if s10_hex
+                        else tr("seed10 auto", "seed10 auto")
+                    )
                 lbl_s10.setFont(mono_font(10))
                 set_tone(lbl_s10, "info")
                 sl.addWidget(lbl_s10)
             if idp_via_wfs5:
-                lbl_idp_wfs = QLabel(f"IDp WFS5: {idp_val} (0x01B/0x01A)")
+                lbl_idp_wfs = QLabel(
+                    tr(
+                        f"IDp WFS5: {idp_val} (0x01B/0x01A)",
+                        f"IDp WFS5: {idp_val} (0x01B/0x01A)",
+                    )
+                )
                 lbl_idp_wfs.setFont(mono_font(10))
                 set_tone(lbl_idp_wfs, "ok")
                 sl.addWidget(lbl_idp_wfs)

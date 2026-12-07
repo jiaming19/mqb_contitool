@@ -45,6 +45,24 @@ def test_cli_accepts_chinese() -> None:
         parser.parse_args(["-l", "de", "banks"])
 
 
+def test_new_messages_are_chinese() -> None:
+    set_lang("cn")
+    assert tr("x", "Read IDp") == "读取 IDp"
+    assert tr("x", "3× copies DIFF") == "3× 副本不一致"
+    assert tr("x", "Unsupported Dataset") == "数据集不支持"
+    assert tr("x", "CAN Hacker: port closed") == "CAN Hacker：端口已关闭"
+    assert "终端电阻" in tr("x", "Enable the adapter's built-in 120 Ω terminator (bench only; OFF in a vehicle)")
+    assert tr("x", "09 BCM report saved: report.txt") == "09 BCM 报告已保存：report.txt"
+    assert tr("x", "02F9 MAC: ABCD (match) (RAM K_5)") == "02F9 MAC：ABCD（一致）（RAM K_5）"
+    assert tr("x", "seed10 PFLASH: AA") == "seed10 PFLASH：AA"
+    assert tr("x", "odometer (42000 km)") == "里程（42000 公里）"
+    assert tr("x", "12 345 km", "12 345 公里") == "12 345 公里"
+    assert "15号电" in tr(
+        "x",
+        "FD11 delay timer is still active: 2E FD11 03 returned placeholder 00. Wait for the timer to expire with ignition (KL15) ON and retry.",
+    )
+
+
 def test_windows_release_defaults_to_chinese(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(sys, "frozen", True, raising=False)
     monkeypatch.setattr(sys, "platform", "win32")
