@@ -44,7 +44,8 @@ MRR_FAST_CAN_ID = 0x77E
 
 # ── Security Access Logins & Addends ────────────────────────────────────────
 MRR_LOGIN_CODING = 20103       # 0x4E87: Coding DID 0x0600 & Dataset DID 0x7200
-MRR_LOGIN_XCP_GATE = 24085     # 0x5E15: Adaptation DID 0x0902 bit 3 (XcpGate)
+MRR_LOGIN_XCP_GATE = 24085     # 0x5E15: Adaptation DID 0x0902 bit 3 (XcpGate, VW416/VW48X)
+MRR_LOGIN_XCP_GATE_VW372 = 20976  # 0x51F0: Adaptation DID 0x0902 bit 3 (XcpGate, EV_ACCMRRBoschVW372 / 5Q0907572A..K)
 MRR_LOGIN_ALIGN = 46470        # 0xB586: Radar alignment service routines
 MRR_DEV_ADDEND_0192 = 0x11C67  # Bosch Development Session (10 4F) addend on 3Q0
 
@@ -88,7 +89,22 @@ MRR_FLASH_DRIVER_UPPER_PHYS = 0x4005A000
 MRR_FLASH_DRIVER_HALF_SIZE = 0x2000
 MRR_FLASH_DRIVER_SIZE = 0x4000
 MRR_FLASH_SECTOR_DRIVER_ADDR = 0x40038800
+MRR_FAST_READ_DRIVER_ADDRESS = MRR_FLASH_SECTOR_DRIVER_ADDR
 MRR_FLASH_STAGE_BUFFER = 0x40058000
+
+# Gen 2 (MPC5675K) free-SRAM workspace inside TLB1[0x04] (0x40060000..0x40061FFF, 8 KiB).
+# Verified zero code/data references across 0682/X720/0771/0780 (avoids live radar track array in TLB1[0x15]).
+# Fast-read driver sits at 0x40061800, completely disjoint from fast-write (0x40060100) and flash-sector (0x40060800)
+# so e200z7d Harvard L1 I-cache never executes stale fast-read lines when fast-write is uploaded via XCP DOWNLOAD.
+MRR_GEN2_DRIVER_CONTROL = 0x40060000
+MRR_GEN2_DRIVER_ADDRESS = 0x40060100
+MRR_GEN2_FLASH_STAGE_BUFFER = 0x40060700
+MRR_GEN2_FLASH_SECTOR_DRIVER_ADDR = 0x40060800
+MRR_GEN2_FAST_READ_DRIVER_ADDR = 0x40061800
+# Keep the linked 0x4007C000/0x4007E000 virtual addresses; TLB1[0x12]/[0x13] remap these physical pages.
+MRR_GEN2_FLASH_DRIVER_LOWER_PHYS = 0x40068000
+MRR_GEN2_FLASH_DRIVER_UPPER_PHYS = 0x4006A000
+MRR_GEN2_MMU_R31_BASE = 0x40000700
 
 C90FL_SECTORS_5674K: tuple[tuple[int, int], ...] = (
     (0x00000000, 0x00004000),
@@ -459,8 +475,8 @@ MRR_PROFILES: dict[str, dict[str, Any]] = {
         "sram_size": 0x00080000,
         "ram_safe_end": 0x4007E000,
         "user_stack_canary_addr": 0x4007A000,
-        "stock_app_sha256": None,
-        "cp_disable_app_sha256": None,
+        "stock_app_sha256": "bd4b03fa5e5f56951ddd92ac38f0febaf9b4c516e135f568ab3fd15bf1f39d8d",
+        "cp_disable_app_sha256": "dcb09206fb032af722c18d7c80b65e05c29ffda4a12c354ea0c139ae75391954",
         "eraserouti_sha256": "b23b82945a5cd353e73ab2f3781ddc1a2e09deae239042e7da20ba81cc1421e9",
         "fast_driver_supported": True,
         "flash_write_supported": True,
@@ -471,9 +487,15 @@ MRR_PROFILES: dict[str, dict[str, Any]] = {
         "mmu_dispatch_wrapper": 0x00099652,
         "mmu_load_single_entry": 0x00057BD8,
         "sbc_last_tb_addr": 0x40016F68,
-        "tlb1_sram_entry": 0x14,
+        "tlb1_sram_entry": 0x04,
+        "driver_control_addr": MRR_GEN2_DRIVER_CONTROL,
+        "driver_address": MRR_GEN2_DRIVER_ADDRESS,
+        "fast_read_driver_addr": MRR_GEN2_FAST_READ_DRIVER_ADDR,
+        "flash_stage_buffer_addr": MRR_GEN2_FLASH_STAGE_BUFFER,
+        "flash_sector_driver_addr": MRR_GEN2_FLASH_SECTOR_DRIVER_ADDR,
         "flash_driver_addr": 0x4007C000,
-        "flash_driver_upper_phys": 0x40076000,
+        "flash_driver_lower_phys": MRR_GEN2_FLASH_DRIVER_LOWER_PHYS,
+        "flash_driver_upper_phys": MRR_GEN2_FLASH_DRIVER_UPPER_PHYS,
         "sram_ika_addr": 0x4007C308,
         "sram_ika_inv_addr": 0x4007C318,
         "sram_gfa_addr": 0x4007C2F8,
@@ -482,6 +504,8 @@ MRR_PROFILES: dict[str, dict[str, Any]] = {
         "sram_cp_active_addr": None,
         "sram_cp_counter_addr": 0x4007C258,
         "sram_auth_success_trigger_addr": 0x4007C254,
+        "sram_ks_state_addr": 0x4007C244,
+        "sram_ks_auth_success_fn": 0x00AF535C,
         "cp_affected_sectors": (
             (0x00140000, 0x00040000),
             (0x001C0000, 0x00040000),
@@ -497,13 +521,22 @@ MRR_PROFILES: dict[str, dict[str, Any]] = {
             "fsid_table_pa": 0x00166444,
             "default_groups": (8, 3, 4, 7),
             "uds_3c00": {
-                "cond_pa": 0x0012C4DE,
-                "len_pa": 0x0012C57E,
-                "data_pa": 0x0012C51C,
+                "cond_pa": 0x0012C414,
+                "len_pa": 0x0012C4B0,
+                "data_pa": 0x0012C450,
                 "data_stock": (
-                    "0080182106e0d4c1013cd6e1d5d1d7f1d90173e8e0081c7fd5dc789d0d5773a8"
-                    "e0081c7dd5e0789d0d23581fd5dc716001807000a9807cab"
+                    "0080182106e0d4c1013cd6e1d5d1d7f1d90173e8e0081c7fd5dc789d0dcf73a8"
+                    "e0081c7dd5e0789d0d9d581fd5dc7160001423307cab005e"
                 ),
+                "legacy_3c01": {
+                    "cond_pa": 0x0012C4DE,
+                    "len_pa": 0x0012C57E,
+                    "data_pa": 0x0012C51C,
+                    "data_stock": (
+                        "0080182106e0d4c1013cd6e1d5d1d7f1d90173e8e0081c7fd5dc789d0d5773a8"
+                        "e0081c7dd5e0789d0d23581fd5dc716001807000a9807cab"
+                    ),
+                },
             },
         },
         "patches": (
@@ -549,9 +582,15 @@ MRR_PROFILES: dict[str, dict[str, Any]] = {
         "mmu_dispatch_wrapper": 0x0009AE16,
         "mmu_load_single_entry": 0x00058744,
         "sbc_last_tb_addr": 0x40017760,
-        "tlb1_sram_entry": 0x14,
+        "tlb1_sram_entry": 0x04,
+        "driver_control_addr": MRR_GEN2_DRIVER_CONTROL,
+        "driver_address": MRR_GEN2_DRIVER_ADDRESS,
+        "fast_read_driver_addr": MRR_GEN2_FAST_READ_DRIVER_ADDR,
+        "flash_stage_buffer_addr": MRR_GEN2_FLASH_STAGE_BUFFER,
+        "flash_sector_driver_addr": MRR_GEN2_FLASH_SECTOR_DRIVER_ADDR,
         "flash_driver_addr": 0x4007C000,
-        "flash_driver_upper_phys": 0x40076000,
+        "flash_driver_lower_phys": MRR_GEN2_FLASH_DRIVER_LOWER_PHYS,
+        "flash_driver_upper_phys": MRR_GEN2_FLASH_DRIVER_UPPER_PHYS,
         "sram_ika_addr": 0x4007C38C,
         "sram_ika_inv_addr": 0x4007C39C,
         "sram_gfa_addr": 0x4007C37C,
@@ -560,6 +599,8 @@ MRR_PROFILES: dict[str, dict[str, Any]] = {
         "sram_cp_active_addr": None,
         "sram_cp_counter_addr": 0x4007C2DC,
         "sram_auth_success_trigger_addr": 0x4007C2D8,
+        "sram_ks_state_addr": 0x4007C2C8,
+        "sram_ks_auth_success_fn": 0x00AF5362,
         "cp_affected_sectors": (
             (0x00180000, 0x00040000),
             (0x001C0000, 0x00040000),
@@ -575,13 +616,22 @@ MRR_PROFILES: dict[str, dict[str, Any]] = {
             "fsid_table_pa": 0x00176BA4,
             "default_groups": (8, 3, 4, 7),
             "uds_3c00": {
-                "cond_pa": 0x0013C682,
-                "len_pa": 0x0013C722,
-                "data_pa": 0x0013C6C0,
+                "cond_pa": 0x0013C5B8,
+                "len_pa": 0x0013C654,
+                "data_pa": 0x0013C5F4,
                 "data_stock": (
-                    "0080182106e0d4c1013cd6e1d5d1d7f1d90173e8e0081c7fd8c4789c0bbb73a8"
-                    "e0081c7dd8c8789c0b87581fd8c4716001807000a9807cab"
+                    "0080182106e0d4c1013cd6e1d5d1d7f1d90173e8e0081c7fd8c4789c0c3373a8"
+                    "e0081c7dd8c8789c0c01581fd8c47160001423307cab005e"
                 ),
+                "legacy_3c01": {
+                    "cond_pa": 0x0013C682,
+                    "len_pa": 0x0013C722,
+                    "data_pa": 0x0013C6C0,
+                    "data_stock": (
+                        "0080182106e0d4c1013cd6e1d5d1d7f1d90173e8e0081c7fd8c4789c0bbb73a8"
+                        "e0081c7dd8c8789c0b87581fd8c4716001807000a9807cab"
+                    ),
+                },
             },
         },
         "patches": (
@@ -627,9 +677,15 @@ MRR_PROFILES: dict[str, dict[str, Any]] = {
         "mmu_dispatch_wrapper": 0x0009C922,
         "mmu_load_single_entry": 0x000599DC,
         "sbc_last_tb_addr": 0x40017CE8,
-        "tlb1_sram_entry": 0x14,
+        "tlb1_sram_entry": 0x04,
+        "driver_control_addr": MRR_GEN2_DRIVER_CONTROL,
+        "driver_address": MRR_GEN2_DRIVER_ADDRESS,
+        "fast_read_driver_addr": MRR_GEN2_FAST_READ_DRIVER_ADDR,
+        "flash_stage_buffer_addr": MRR_GEN2_FLASH_STAGE_BUFFER,
+        "flash_sector_driver_addr": MRR_GEN2_FLASH_SECTOR_DRIVER_ADDR,
         "flash_driver_addr": 0x4007C000,
-        "flash_driver_upper_phys": 0x40076000,
+        "flash_driver_lower_phys": MRR_GEN2_FLASH_DRIVER_LOWER_PHYS,
+        "flash_driver_upper_phys": MRR_GEN2_FLASH_DRIVER_UPPER_PHYS,
         "sram_ika_addr": 0x4007C9A8,
         "sram_ika_inv_addr": 0x4007C9B8,
         "sram_gfa_addr": 0x4007C998,
@@ -638,6 +694,8 @@ MRR_PROFILES: dict[str, dict[str, Any]] = {
         "sram_cp_active_addr": 0x40019C7F,
         "sram_cp_counter_addr": 0x4007C8F8,
         "sram_auth_success_trigger_addr": 0x4007C8F4,
+        "sram_ks_state_addr": 0x4007C8E4,
+        "sram_ks_auth_success_fn": 0x00AF5368,
         "cp_affected_sectors": (
             (0x00180000, 0x00040000),
             (0x001C0000, 0x00040000),
@@ -653,13 +711,22 @@ MRR_PROFILES: dict[str, dict[str, Any]] = {
             "fsid_table_pa": 0x0017BBBC,
             "default_groups": (8, 3, 4, 7),
             "uds_3c00": {
-                "cond_pa": 0x001411B2,
-                "len_pa": 0x00141252,
-                "data_pa": 0x001411F0,
+                "cond_pa": 0x001410E8,
+                "len_pa": 0x00141184,
+                "data_pa": 0x00141124,
                 "data_stock": (
-                    "0080182106e0d4c1013cd6e1d5d1d7f1d90173e8e0081c7fdbc4789bc08f73a8"
-                    "e0081c7ddbc8789bc05b581fdbc4716001807000a9807cab"
+                    "0080182106e0d4c1013cd6e1d5d1d7f1d90173e8e0081c7fdbc4789bc10773a8"
+                    "e0081c7ddbc8789bc0d5581fdbc47160001423307cab005e"
                 ),
+                "legacy_3c01": {
+                    "cond_pa": 0x001411B2,
+                    "len_pa": 0x00141252,
+                    "data_pa": 0x001411F0,
+                    "data_stock": (
+                        "0080182106e0d4c1013cd6e1d5d1d7f1d90173e8e0081c7fdbc4789bc08f73a8"
+                        "e0081c7ddbc8789bc05b581fdbc4716001807000a9807cab"
+                    ),
+                },
             },
         },
         "patches": (
@@ -705,9 +772,15 @@ MRR_PROFILES: dict[str, dict[str, Any]] = {
         "mmu_dispatch_wrapper": 0x0009CB46,
         "mmu_load_single_entry": 0x00059B3C,
         "sbc_last_tb_addr": 0x40017D00,
-        "tlb1_sram_entry": 0x14,
+        "tlb1_sram_entry": 0x04,
+        "driver_control_addr": MRR_GEN2_DRIVER_CONTROL,
+        "driver_address": MRR_GEN2_DRIVER_ADDRESS,
+        "fast_read_driver_addr": MRR_GEN2_FAST_READ_DRIVER_ADDR,
+        "flash_stage_buffer_addr": MRR_GEN2_FLASH_STAGE_BUFFER,
+        "flash_sector_driver_addr": MRR_GEN2_FLASH_SECTOR_DRIVER_ADDR,
         "flash_driver_addr": 0x4007C000,
-        "flash_driver_upper_phys": 0x40076000,
+        "flash_driver_lower_phys": MRR_GEN2_FLASH_DRIVER_LOWER_PHYS,
+        "flash_driver_upper_phys": MRR_GEN2_FLASH_DRIVER_UPPER_PHYS,
         "sram_ika_addr": 0x4007C9A8,
         "sram_ika_inv_addr": 0x4007C9B8,
         "sram_gfa_addr": 0x4007C998,
@@ -716,6 +789,8 @@ MRR_PROFILES: dict[str, dict[str, Any]] = {
         "sram_cp_active_addr": 0x40019C7F,
         "sram_cp_counter_addr": 0x4007C8F8,
         "sram_auth_success_trigger_addr": 0x4007C8F4,
+        "sram_ks_state_addr": 0x4007C8E4,
+        "sram_ks_auth_success_fn": 0x00AF5368,
         "cp_affected_sectors": (
             (0x00180000, 0x00040000),
             (0x001C0000, 0x00040000),
@@ -965,7 +1040,11 @@ def _app_slice_matches_swap_sites(app_slice: bytes, prof: dict[str, Any]) -> boo
             data_off = int(uds_3c00["data_pa"]) - MRR_APP_BASE
             data_stock = bytes.fromhex(str(uds_3c00["data_stock"]))
             data_actual = app_slice[data_off:data_off + len(data_stock)]
-            if data_actual != data_stock and mrr_decode_gen2_3c00_read_stub(data_actual) is None:
+            if (
+                data_actual != data_stock
+                and mrr_decode_gen2_3c00_read_stub(data_actual) is None
+                and _mrr_decode_gen2_3c00_legacy_4f_stub(data_actual) is None
+            ):
                 return False
         return True
     return False
@@ -1104,7 +1183,16 @@ def mrr_support_info(
         or str(p.get("part_number") or p.get("F187") or p.get("hw_part_number") or p.get("F191") or "")
     ).strip()
     sw = (sw_version or str(p.get("sw_version") or p.get("F189") or "")).strip()
-    if not pn and not sw:
+    pn_norm = "".join(pn.split()).upper()
+    sys_name = str(p.get("system_name") or p.get("F197") or "").upper()
+    asam = str(p.get("asam_odx") or p.get("F19E") or "").upper()
+    alien_platform = (
+        pn_norm.startswith(("2Q0", "5WA", "7N0"))
+        or "CONTI" in sys_name
+        or "ARS" in sys_name
+        or (bool(asam) and not asam.startswith(("EV_ACCBOSCHVW48", "EV_ACCBOSCHVW416", "EV_ACCBOSCHVW372", "EV_ACCMRRBOSCHVW372")))
+    )
+    if not pn and not sw and not alien_platform:
         return {
             "verified": True,
             "bosch_family": True,
@@ -1115,7 +1203,7 @@ def mrr_support_info(
         }
 
     prof = mrr_detect_profile(p, sw_version=sw, part_number=pn)
-    verified = bool(prof.get("verified", False))
+    verified = bool(prof.get("verified", False)) and not alien_platform
     if verified:
         return {
             "verified": True,
@@ -1126,25 +1214,18 @@ def mrr_support_info(
             "tone": "ok",
         }
 
-    pn_norm = "".join(pn.split()).upper()
-    sys_name = str(p.get("system_name") or p.get("F197") or "").upper()
-    asam = str(p.get("asam_odx") or p.get("F19E") or "").upper()
-    alien_platform = (
-        pn_norm.startswith(("2Q0", "5WA", "7N0"))
-        or "CONTI" in sys_name
-        or "ARS" in sys_name
-        or (bool(asam) and not asam.startswith(("EV_ACCBOSCHVW48", "EV_ACCBOSCHVW416", "EV_ACCBOSCHVW372")))
-    )
     bosch_family = (not alien_platform) and (
         pn_norm.startswith(
             ("3Q0907572", "3QF907572", "3QF907561", "5QF907572", "5QF907561", "5Q0907572", "5Q0907561", "561907567")
         )
         or "MRR" in sys_name
-        or asam.startswith(("EV_ACCBOSCHVW48", "EV_ACCBOSCHVW416", "EV_ACCBOSCHVW372"))
+        or asam.startswith(("EV_ACCBOSCHVW48", "EV_ACCBOSCHVW416", "EV_ACCBOSCHVW372", "EV_ACCMRRBOSCHVW372"))
     )
 
-    unit_id_ru = f"{pn} (ПО {sw})" if (pn and sw) else (pn or f"ПО {sw}")
-    unit_id_en = f"{pn} (SW {sw})" if (pn and sw) else (pn or f"SW {sw}")
+    disp_sw = str(p.get("sw_version") or p.get("F189") or sw).strip() if alien_platform else sw
+    unit_fallback = asam or sys_name or "13 ACC"
+    unit_id_ru = f"{pn} (ПО {disp_sw})" if (pn and disp_sw) else (pn or (f"ПО {disp_sw}" if disp_sw else unit_fallback))
+    unit_id_en = f"{pn} (SW {disp_sw})" if (pn and disp_sw) else (pn or (f"SW {disp_sw}" if disp_sw else unit_fallback))
     if bosch_family:
         warning = tr(
             f"Блок {unit_id_ru} официально не поддерживается для патчей CP/SWaP. "
@@ -2044,6 +2125,10 @@ MRR_GEN2_3C00_LEN_STOCK = bytes.fromhex("0080182106f0d3f1013f")
 MRR_GEN2_3C00_LEN_SUFFIX = bytes.fromhex("b04348030004")
 MRR_GEN2_3C00_READ_PREFIX = bytes.fromhex("4904480570c00090")
 MRR_GEN2_3C00_READ_SUFFIX = bytes.fromhex(
+    "74e7403f74e0063f2a00e60890439153926393032c8094032043200674c0073f2a40e2ef48030004"
+)
+# Earlier 56-byte Gen 2 stub (v2.3.0-rc15..rc20) that emitted 0x4F (`4cf0`) instead of 0xFF (`2c80`)
+_MRR_GEN2_3C00_LEGACY_4F_SUFFIX = bytes.fromhex(
     "74e7403f74e0063f2a00e60890439153926393034cf094032043200674c0073f2a40e2ef48030004"
 )
 
@@ -2132,7 +2217,7 @@ def mrr_decode_gen2_3c00_len_stub(stub: bytes) -> int | None:
 
 
 def mrr_build_gen2_3c00_read_stub(g0: int, g1: int, g2: int, g3: int) -> bytes:
-    """Build 56-byte PowerPC VLE stub for Gen 2 DID 0x3C00 ReadData reporting active (g0..g3) with status 0x4F."""
+    """Build 56-byte PowerPC VLE stub for Gen 2 DID 0x3C00 ReadData reporting active (g0..g3) with status 0xFF."""
     _validate_gen2_swap_groups(g0, g1, g2, g3)
     hi16 = ((g0 & 0xFF) << 8) | (g1 & 0xFF)
     lo16 = ((g2 & 0xFF) << 8) | (g3 & 0xFF)
@@ -2146,12 +2231,14 @@ def mrr_build_gen2_3c00_read_stub(g0: int, g1: int, g2: int, g3: int) -> bytes:
     )
 
 
-def mrr_decode_gen2_3c00_read_stub(stub: bytes) -> tuple[int, int, int, int] | None:
-    """Decode (g0, g1, g2, g3) from a 56-byte Gen 2 DID 0x3C00 ReadData stub, or return None."""
+def _mrr_decode_gen2_3c00_read_stub_with_suffix(
+    stub: bytes,
+    suffix: bytes,
+) -> tuple[int, int, int, int] | None:
     if (
         len(stub) != 56
         or stub[:8] != MRR_GEN2_3C00_READ_PREFIX
-        or stub[16:] != MRR_GEN2_3C00_READ_SUFFIX
+        or stub[16:] != suffix
     ):
         return None
     w_lis = int.from_bytes(stub[8:12], "big")
@@ -2163,9 +2250,20 @@ def mrr_decode_gen2_3c00_read_stub(stub: bytes) -> tuple[int, int, int, int] | N
     g0, g1, g2, g3 = (hi16 >> 8) & 0xFF, hi16 & 0xFF, (lo16 >> 8) & 0xFF, lo16 & 0xFF
     if not _is_valid_gen2_swap_groups(g0, g1, g2, g3):
         return None
-    if stub == mrr_build_gen2_3c00_read_stub(g0, g1, g2, g3):
-        return (g0, g1, g2, g3)
+    return (g0, g1, g2, g3)
+
+
+def mrr_decode_gen2_3c00_read_stub(stub: bytes) -> tuple[int, int, int, int] | None:
+    """Decode (g0, g1, g2, g3) from a 56-byte Gen 2 DID 0x3C00 ReadData stub, or return None."""
+    grps = _mrr_decode_gen2_3c00_read_stub_with_suffix(stub, MRR_GEN2_3C00_READ_SUFFIX)
+    if grps is not None and stub == mrr_build_gen2_3c00_read_stub(*grps):
+        return grps
     return None
+
+
+def _mrr_decode_gen2_3c00_legacy_4f_stub(stub: bytes) -> tuple[int, int, int, int] | None:
+    """Detect earlier 56-byte Gen 2 DID 0x3C00 ReadData stub emitting status 0x4F (`4cf0`)."""
+    return _mrr_decode_gen2_3c00_read_stub_with_suffix(stub, _MRR_GEN2_3C00_LEGACY_4F_SUFFIX)
 
 
 def mrr_get_swap_patch_stats(prof: dict[str, Any]) -> tuple[int, int]:
@@ -2616,6 +2714,8 @@ def mrr_inspect_swap_sites(
         data_stock_b = bytes.fromhex(data_stock_hex)
         data_actual = read_fn(data_addr, len(data_stock_b))
         read_groups = mrr_decode_gen2_3c00_read_stub(data_actual)
+        legacy_read_groups = _mrr_decode_gen2_3c00_legacy_4f_stub(data_actual)
+        has_legacy_3c00 = False
         if data_actual == data_stock_b:
             data_state = "stock"
             stock_count += 1
@@ -2631,6 +2731,12 @@ def mrr_inspect_swap_sites(
                 patched_count += 1
             else:
                 data_state = "unknown"
+        elif legacy_read_groups is not None:
+            has_legacy_3c00 = True
+            data_state = "legacy"
+            if decoded_groups is None:
+                decoded_groups = legacy_read_groups
+            data_pat_hex = mrr_build_gen2_3c00_read_stub(*decoded_groups).hex()
         else:
             data_state = "unknown"
             data_pat_hex = mrr_build_gen2_3c00_read_stub(*ref_groups).hex()
@@ -2644,16 +2750,35 @@ def mrr_inspect_swap_sites(
                 data_state,
             )
         )
+    else:
+        has_legacy_3c00 = False
+
+    legacy_3c01_detected = False
+    legacy_3c01 = (uds_3c00 or {}).get("legacy_3c01") or {}
+    if legacy_3c01:
+        leg_cond_actual = read_fn(int(legacy_3c01["cond_pa"]), 8)
+        leg_len_actual = read_fn(int(legacy_3c01["len_pa"]), 10)
+        leg_data_stock = bytes.fromhex(str(legacy_3c01["data_stock"]))
+        leg_data_actual = read_fn(int(legacy_3c01["data_pa"]), len(leg_data_stock))
+        if (
+            leg_cond_actual == MRR_GEN2_3C00_COND_PATCHED
+            or mrr_decode_gen2_3c00_len_stub(leg_len_actual) is not None
+            or mrr_decode_gen2_3c00_read_stub(leg_data_actual) is not None
+            or _mrr_decode_gen2_3c00_legacy_4f_stub(leg_data_actual) is not None
+        ):
+            legacy_3c01_detected = True
 
     total = len(points)
     if patched_count == total:
         overall = "swap_activated"
     elif stock_count == total:
         overall = "stock"
-    elif patched_count > 0 and stock_count > 0:
+    elif patched_count > 0 and (stock_count > 0 or has_legacy_3c00):
         overall = "partial"
     else:
         overall = "unknown"
+    if legacy_3c01_detected and overall in ("stock", "swap_activated"):
+        overall = "partial"
 
     grp_info = (
         mrr_describe_gen2_swap_groups(decoded_groups)
@@ -2668,6 +2793,7 @@ def mrr_inspect_swap_sites(
         "verified": True,
         "generation": 2,
         "swap_patch_state": overall,
+        "legacy_3c01_detected": legacy_3c01_detected,
         "stock_points": stock_count,
         "patched_points": patched_count,
         "total_points": total,
@@ -2889,7 +3015,11 @@ def mrr_apply_swap_sites(
         data_stock = bytes.fromhex(str(uds_3c00["data_stock"]))
         data_target = data_stock if restore_stock else mrr_build_gen2_3c00_read_stub(*g_tuple)
         data_actual = read_fn(data_addr, len(data_stock))
-        if data_actual != data_stock and mrr_decode_gen2_3c00_read_stub(data_actual) is None:
+        if (
+            data_actual != data_stock
+            and mrr_decode_gen2_3c00_read_stub(data_actual) is None
+            and _mrr_decode_gen2_3c00_legacy_4f_stub(data_actual) is None
+        ):
             raise ValueError(f"Unexpected 56-byte DID 0x3C00 ReadData at {_loc(data_addr)} for profile {prof['sw']}")
         write_fn(data_addr, data_target)
         records.append(
@@ -2900,6 +3030,55 @@ def mrr_apply_swap_sites(
                 data_target,
             )
         )
+
+        # Heal legacy v2.3.0-rc14 Gen 2 SWaP patches that mistakenly wrote DID 0x3C00 stubs into DID 0x3C01 callbacks.
+        # Kept in a separate `legacy_healed` list so canonical `patch_count == 22` and restored stock 3C01 sites are
+        # never mislabeled as `swap_activated` in GUI / JSON summaries.
+        legacy_healed: list[dict[str, Any]] = []
+        legacy_3c01 = uds_3c00.get("legacy_3c01") or {}
+        if legacy_3c01:
+            leg_cond_addr = int(legacy_3c01["cond_pa"])
+            leg_cond_actual = read_fn(leg_cond_addr, 8)
+            if leg_cond_actual == MRR_GEN2_3C00_COND_PATCHED:
+                write_fn(leg_cond_addr, MRR_GEN2_3C00_COND_STOCK)
+                legacy_healed.append(
+                    _record(
+                        "Restore legacy DID 0x3C01 ConditionCheckRead to stock",
+                        leg_cond_addr,
+                        leg_cond_actual,
+                        MRR_GEN2_3C00_COND_STOCK,
+                    )
+                )
+            leg_len_addr = int(legacy_3c01["len_pa"])
+            leg_len_actual = read_fn(leg_len_addr, 10)
+            if mrr_decode_gen2_3c00_len_stub(leg_len_actual) is not None:
+                write_fn(leg_len_addr, MRR_GEN2_3C00_LEN_STOCK)
+                legacy_healed.append(
+                    _record(
+                        "Restore legacy DID 0x3C01 ReadDataLength to stock",
+                        leg_len_addr,
+                        leg_len_actual,
+                        MRR_GEN2_3C00_LEN_STOCK,
+                    )
+                )
+            leg_data_addr = int(legacy_3c01["data_pa"])
+            leg_data_stock = bytes.fromhex(str(legacy_3c01["data_stock"]))
+            leg_data_actual = read_fn(leg_data_addr, len(leg_data_stock))
+            if (
+                mrr_decode_gen2_3c00_read_stub(leg_data_actual) is not None
+                or _mrr_decode_gen2_3c00_legacy_4f_stub(leg_data_actual) is not None
+            ):
+                write_fn(leg_data_addr, leg_data_stock)
+                legacy_healed.append(
+                    _record(
+                        "Restore legacy DID 0x3C01 ReadData to stock",
+                        leg_data_addr,
+                        leg_data_actual,
+                        leg_data_stock,
+                    )
+                )
+    else:
+        legacy_healed = []
 
     grp_info = mrr_describe_gen2_swap_groups(g_tuple)
     return {
@@ -2914,6 +3093,7 @@ def mrr_apply_swap_sites(
         "coding_byte12_13_hex": None if restore_stock else grp_info["coding_byte12_13_hex"],
         "active_fsids": [] if restore_stock else grp_info["active_fsids"],
         "patches": records,
+        "legacy_healed": legacy_healed,
     }
 
 
@@ -3127,7 +3307,11 @@ def _e_addi8(rd: int, ra: int, imm8: int) -> int:
     return 0x18008000 | (rd << 21) | (ra << 16) | (imm8 & 0xFF)
 
 
-def _emit_sbc_wd_helpers(b: _VleBuilder, sbc_last_tb_addr: int = 0x40025E28) -> None:
+def _emit_sbc_wd_helpers(
+    b: _VleBuilder,
+    sbc_last_tb_addr: int = 0x40025E28,
+    driver_control_addr: int = MRR_DRIVER_CONTROL,
+) -> None:
     sbc_kick_period_ticks = 0x0017597E
     sbc_exit_safe_ticks = 0x0015EF3C
     dspi2_base = 0xFFF98000
@@ -3249,7 +3433,7 @@ def _emit_sbc_wd_helpers(b: _VleBuilder, sbc_last_tb_addr: int = 0x40025E28) -> 
     b.stw(4, 3, 0x00)
     b.stw(5, 3, 0x04)
 
-    b.li32(3, MRR_DRIVER_CONTROL + 0x60)
+    b.li32(3, driver_control_addr + 0x60)
     b.lwz(4, 3, 0x00)
     b.emit("2004")
     b.stw(4, 3, 0x00)
@@ -3319,7 +3503,7 @@ def _emit_sbc_wd_helpers(b: _VleBuilder, sbc_last_tb_addr: int = 0x40025E28) -> 
     b.emit("0004")
 
     b.label("sbc_wd_exit_wait")
-    b.li32(3, MRR_DRIVER_CONTROL + 0x60)
+    b.li32(3, driver_control_addr + 0x60)
     b.lwz(4, 3, 0x00)
     b.emit("2a04")
     b.branch("beq", "sbc_exit_done")
@@ -3343,8 +3527,19 @@ def _emit_sbc_wd_helpers(b: _VleBuilder, sbc_last_tb_addr: int = 0x40025E28) -> 
     b.emit("0004")
 
 
-def _emit_dto_return_epilogue(b: _VleBuilder, dto_buffer_addr: int = 0x4003A26C) -> None:
-    dto_off = dto_buffer_addr - MRR_DRIVER_CONTROL
+def _emit_load_r31_addr(b: _VleBuilder, addr: int) -> None:
+    """Load a 32-bit address into r31 via e_lis + e_add16i (exact 8 B, preserving Gen 1 byte parity)."""
+    addr &= 0xFFFFFFFF
+    b.lis(31, ((addr + 0x8000) >> 16) & 0xFFFF)
+    b.word(0x1FFF0000 | (addr & 0xFFFF))
+
+
+def _emit_dto_return_epilogue(
+    b: _VleBuilder,
+    dto_buffer_addr: int = 0x4003A26C,
+    driver_control_addr: int = MRR_DRIVER_CONTROL,
+) -> None:
+    dto_off = dto_buffer_addr - driver_control_addr
     if 0 <= dto_off <= 0x7FE0:
         b.emit("70800200")
         b.word((0x5C << 24) | (4 << 21) | (31 << 16) | (dto_off & 0xFFFF))
@@ -3363,6 +3558,7 @@ def _emit_dto_return_epilogue(b: _VleBuilder, dto_buffer_addr: int = 0x4003A26C)
 def mrr_build_fast_read_ram_driver(
     *,
     dto_buffer_addr: int = 0x4003A26C,
+    driver_control_addr: int = MRR_DRIVER_CONTROL,
 ) -> bytes:
     """Build return-safe PowerPC VLE CAN burst reader (0x77E, 64 frames / call)."""
     b = _VleBuilder()
@@ -3370,8 +3566,7 @@ def mrr_build_fast_read_ram_driver(
     b.emit("0080")
     b.emit("1b010910")
     b.emit("dd01")
-    b.emit("73e8e004")
-    b.emit("1fff9800")
+    _emit_load_r31_addr(b, driver_control_addr)
     b.emit("c06f")
     b.emit("c17f")
     b.emit("017d")
@@ -3442,7 +3637,7 @@ def mrr_build_fast_read_ram_driver(
 
     b.label("return")
     b.lwz(3, 31, 0x14)
-    _emit_dto_return_epilogue(b, dto_buffer_addr)
+    _emit_dto_return_epilogue(b, dto_buffer_addr, driver_control_addr=driver_control_addr)
     b.emit("cd01")
     b.emit("1b010810")
     b.emit("0090")
@@ -3484,26 +3679,28 @@ def mrr_build_tlb1_0b_descriptor(
     *,
     tlb1_entry: int = 0x0B,
     mmu_dispatch_mode: str = "direct",
+    driver_control_addr: int = MRR_DRIVER_CONTROL,
+    r31_base: int | None = None,
 ) -> bytes:
-    """Build MMU TLB1 descriptor block at 0x40039808 for Gen 1 (TLB1[0x0B]) or Gen 2 (TLB1[0x14])."""
+    """Build MMU TLB1 descriptor block at driver_control_addr + 8 for Gen 1 (TLB1[0x0B]) or Gen 2 (TLB1[0x04])."""
     perms = 0x00000037 if executable else 0x00000007
     if tlb1_entry == 0x0B and mmu_dispatch_mode == "indirect_r29":
         # SW 0130 wrapper (0x0010DE7C): r7=*(r3+0), r31=*(r7+0), r29=*(r31+0x10)=MAS2.EPN, CTR=*(r29+0x14)
         blob = bytearray(0x34)
-        blob[0x00:0x04] = (MRR_DRIVER_CONTROL + 0x0C).to_bytes(4, "big")
-        blob[0x04:0x08] = (MRR_DRIVER_CONTROL + 0x18).to_bytes(4, "big")
+        blob[0x00:0x04] = (driver_control_addr + 0x0C).to_bytes(4, "big")
+        blob[0x04:0x08] = (driver_control_addr + 0x18).to_bytes(4, "big")
         blob[0x08:0x0C] = (0).to_bytes(4, "big")
         blob[0x0C:0x10] = mmu_load_single_entry.to_bytes(4, "big")
         blob[0x10:0x14] = bytes([0x01, 0x0B, 0x00, 0x07])
         blob[0x14:0x18] = bytes([0x30, 0x00, 0x00, 0x00])
         blob[0x18:0x1C] = perms.to_bytes(4, "big")
         blob[0x1C:0x20] = (0x40020000).to_bytes(4, "big")
-        blob[0x20:0x24] = MRR_DRIVER_CONTROL.to_bytes(4, "big")
+        blob[0x20:0x24] = driver_control_addr.to_bytes(4, "big")
         return bytes(blob)
     if tlb1_entry == 0x0B:
         blob = bytearray(0x34)
-        blob[0x00:0x04] = (MRR_DRIVER_CONTROL + 0x0C).to_bytes(4, "big")
-        blob[0x08:0x0C] = (MRR_DRIVER_CONTROL + 0x14).to_bytes(4, "big")
+        blob[0x00:0x04] = (driver_control_addr + 0x0C).to_bytes(4, "big")
+        blob[0x08:0x0C] = (driver_control_addr + 0x14).to_bytes(4, "big")
         blob[0x0C:0x10] = bytes([0x01, 0x0B, 0x00, 0x07])
         blob[0x10:0x14] = bytes([0x30, 0x00, 0x00, 0x00])
         blob[0x14:0x18] = perms.to_bytes(4, "big")
@@ -3511,14 +3708,25 @@ def mrr_build_tlb1_0b_descriptor(
         blob[0x1C:0x20] = (0x40020000).to_bytes(4, "big")
         blob[0x30:0x34] = mmu_load_single_entry.to_bytes(4, "big")
         return bytes(blob)
+    entry = tlb1_entry & 0xFF
+    if 0x04 <= entry <= 0x13:
+        sram_page = 0x40060000 + (entry - 0x04) * 0x2000
+        tsz = 0x03
+    elif entry == 0x15:
+        sram_page = 0x40040000
+        tsz = 0x07
+    else:
+        sram_page = 0x40020000
+        tsz = 0x07
+    eff_r31_base = MRR_GEN2_MMU_R31_BASE if r31_base is None else r31_base
     blob = bytearray(0x68)
     blob[0x00:0x04] = b"\xFF\x00\x00\x00"
-    blob[0x04:0x08] = (0x40000000).to_bytes(4, "big")
-    blob[0x0C:0x10] = bytes([0x01, tlb1_entry & 0xFF, 0x00, 0x06])
+    blob[0x04:0x08] = (eff_r31_base & 0xFFFFFFFF).to_bytes(4, "big")
+    blob[0x0C:0x10] = bytes([0x02, entry, 0x00, tsz])
     blob[0x10:0x14] = bytes([0x30, 0x00, 0x00, 0x00])
     blob[0x14:0x18] = perms.to_bytes(4, "big")
-    blob[0x18:0x1C] = (0x40020000).to_bytes(4, "big")
-    blob[0x1C:0x20] = (0x40020000).to_bytes(4, "big")
+    blob[0x18:0x1C] = sram_page.to_bytes(4, "big")
+    blob[0x1C:0x20] = sram_page.to_bytes(4, "big")
     blob[0x64:0x68] = mmu_load_single_entry.to_bytes(4, "big")
     return bytes(blob)
 
@@ -3527,16 +3735,21 @@ def mrr_build_fast_write_ram_driver(
     *,
     sbc_last_tb_addr: int = 0x40025E28,
     dto_buffer_addr: int = 0x4003A26C,
+    driver_control_addr: int = MRR_DRIVER_CONTROL,
 ) -> bytes:
-    """Build return-safe VLE driver that streams 8-frame (64 B) batches into SRAM."""
+    """Build return-safe VLE driver that streams 8-frame (64 B) batches into SRAM.
+
+    Uses a 0x40-byte EABI stack frame keeping `[r1 + 0x04]` strictly reserved for callee (`sbc_wd_poll`) LR saves:
+    `[r1 + 0x08]` = batch retry count, `[r1 + 0x0C]` = saved remaining frames (`r7`), `[r1 + 0x10]` = saved `dst` (`r6`),
+    `[r1 + 0x20..0x3F]` = saved `r24..r31`, `[r1 + 0x44]` = caller LR save slot (#225).
+    """
     b = _VleBuilder()
-    b.emit("182106d0")
-    b.emit("0080")
-    b.emit("1b010910")
-    b.emit("dd01")
-    b.emit("7c000146")
-    b.emit("73e8e004")
-    b.emit("1fff9800")
+    b.emit("182106c0")  # e_stwu r1, -0x40(r1)
+    b.emit("0080")      # se_mflr r0
+    b.emit("1b010920")  # e_stmw r24, 0x20(r1)
+    b.emit("54010044")  # e_stw r0, 0x44(r1)
+    b.emit("7c000146")  # wrteei 0
+    _emit_load_r31_addr(b, driver_control_addr)
     b.lwz(6, 31, 0x00)
     b.lwz(7, 31, 0x04)
     b.emit("2a07")
@@ -3585,7 +3798,7 @@ def mrr_build_fast_write_ram_driver(
     b.li32(27, 0x0C080000)
 
     b.label("batch_loop")
-    b.stw(6, 1, 0x04)
+    b.stw(6, 1, 0x10)
     b.stw(7, 1, 0x0C)
     b.emit("4900")
     b.stw(0, 1, 0x08)
@@ -3618,7 +3831,7 @@ def mrr_build_fast_write_ram_driver(
     b.emit("4885")
 
     b.label("rx_frame_loop")
-    b.li32(3, 0x00080000)
+    b.li32(3, 0x00A00000)
     b.label("wait_rx")
     b.lwz(0, 4, 0x30)
     b.emit("6610")
@@ -3637,7 +3850,7 @@ def mrr_build_fast_write_ram_driver(
     b.stw(0, 1, 0x08)
     b.emit("2a00")
     b.branch("beq", "rx_timeout_fail")
-    b.lwz(6, 1, 0x04)
+    b.lwz(6, 1, 0x10)
     b.lwz(7, 1, 0x0C)
     b.ebranch("b", "batch_retry")
 
@@ -3708,13 +3921,17 @@ def mrr_build_fast_write_ram_driver(
     b.label("return")
     b.emit("7c008146")
     b.lwz(3, 31, 0x08)
-    _emit_dto_return_epilogue(b, dto_buffer_addr)
-    b.emit("cd01")
-    b.emit("1b010810")
-    b.emit("0090")
-    b.emit("18218030")
-    b.emit("0004")
-    _emit_sbc_wd_helpers(b, sbc_last_tb_addr=sbc_last_tb_addr)
+    _emit_dto_return_epilogue(b, dto_buffer_addr, driver_control_addr=driver_control_addr)
+    b.emit("50010044")  # e_lwz r0, 0x44(r1)
+    b.emit("1b010820")  # e_lmw r24, 0x20(r1)
+    b.emit("0090")      # se_mtlr r0
+    b.emit("18218040")  # e_addi r1, r1, 0x40
+    b.emit("0004")      # se_blr
+    _emit_sbc_wd_helpers(
+        b,
+        sbc_last_tb_addr=sbc_last_tb_addr,
+        driver_control_addr=driver_control_addr,
+    )
     return b.finish()
 
 
@@ -3723,9 +3940,18 @@ def mrr_build_flash_sector_write_driver(
     mcu: str = "MPC5674K",
     sbc_last_tb_addr: int = 0x40025E28,
     dto_buffer_addr: int = 0x4003A26C,
+    driver_control_addr: int = MRR_DRIVER_CONTROL,
+    sector_driver_addr: int = MRR_FLASH_SECTOR_DRIVER_ADDR,
+    stage_buffer_addr: int = MRR_FLASH_STAGE_BUFFER,
+    flash_driver_lower_phys: int | None = None,
+    flash_driver_upper_phys: int | None = None,
 ) -> bytes:
     """Build return-safe VLE driver that erases and streams a C90FL Code Flash sector."""
     is_5674k = mcu == "MPC5674K"
+    if flash_driver_lower_phys is None:
+        flash_driver_lower_phys = MRR_FLASH_DRIVER_ADDRESS if is_5674k else MRR_GEN2_FLASH_DRIVER_LOWER_PHYS
+    if flash_driver_upper_phys is None:
+        flash_driver_upper_phys = MRR_FLASH_DRIVER_UPPER_PHYS if is_5674k else MRR_GEN2_FLASH_DRIVER_UPPER_PHYS
     if is_5674k:
         flash_init = 0x4005CD10
         flash_unlock_all = 0x4005CD8E
@@ -3748,11 +3974,15 @@ def mrr_build_flash_sector_write_driver(
         ssd_blank_check = 0x4007F38C
         ssd_flash_program = 0x4007D734
         ssd_program_verify = 0x4007CA94
-    flash_sector_wd_callback = MRR_FLASH_SECTOR_DRIVER_ADDR + 4
+    flash_sector_wd_callback = sector_driver_addr + 4
 
     b = _VleBuilder()
     b.ebranch("b", "main_entry")
-    _emit_sbc_wd_helpers(b, sbc_last_tb_addr=sbc_last_tb_addr)
+    _emit_sbc_wd_helpers(
+        b,
+        sbc_last_tb_addr=sbc_last_tb_addr,
+        driver_control_addr=driver_control_addr,
+    )
 
     b.label("main_entry")
     b.emit("182106b0")
@@ -3761,8 +3991,7 @@ def mrr_build_flash_sector_write_driver(
     b.emit("54010054")
     b.emit("7c000146")
 
-    b.emit("73e8e004")
-    b.emit("1fff9800")
+    _emit_load_r31_addr(b, driver_control_addr)
     b.li32(30, 0xFFFC0000)
 
     b.lwz(3, 30, 0x28)
@@ -3840,7 +4069,6 @@ def mrr_build_flash_sector_write_driver(
     esel_hi = "7062e013"
     lis_r5_hi = "70a8e005" if is_5674k else "70a8e007"
     lis_r6_hi = "70c8e005" if is_5674k else "70c8e007"
-    or2i_r6_hi_exec = "70d4c037" if is_5674k else "70ccc037"
     or2i_r6_lo_rest = "70d8c007" if is_5674k else "70d8c00f"
     or2i_r5_hi_rest = "70bcc020" if is_5674k else "70bcc030"
 
@@ -3852,8 +4080,8 @@ def mrr_build_flash_sector_write_driver(
     b.emit(lis_r5_hi)
     b.emit("70b8c030")
     b.emit("7cb29ba6")
-    b.emit(lis_r6_hi)
-    b.emit("70d8c037")
+    b.lis(6, (flash_driver_lower_phys >> 16) & 0xFFFF)
+    b.or2i(6, (flash_driver_lower_phys & 0xFFFF) | 0x37)
     b.emit("7cd39ba6")
     b.emit("7c0007a4")
     b.emit(esel_hi)
@@ -3861,8 +4089,8 @@ def mrr_build_flash_sector_write_driver(
     b.emit(lis_r5_hi)
     b.emit("70bcc030")
     b.emit("7cb29ba6")
-    b.emit(lis_r6_hi)
-    b.emit(or2i_r6_hi_exec)
+    b.lis(6, (flash_driver_upper_phys >> 16) & 0xFFFF)
+    b.or2i(6, (flash_driver_upper_phys & 0xFFFF) | 0x37)
     b.emit("7cd39ba6")
     b.emit("7c0007a4")
     b.li32(3, 0x10000000)
@@ -4015,13 +4243,13 @@ def mrr_build_flash_sector_write_driver(
 
     b.label("tx_done")
     b.stw(4, 30, 0x30)
-    b.li32(6, MRR_FLASH_STAGE_BUFFER)
+    b.li32(6, stage_buffer_addr)
     b.emit("4885")
     b.li32(4, 0x40000000)
     b.li32(7, 0x04200000)
 
     b.label("rx_frame_loop")
-    b.li32(3, 0x00080000)
+    b.li32(3, 0x00A00000)
     b.label("wait_rx")
     b.lwz(0, 30, 0x30)
     b.emit("6610")
@@ -4064,7 +4292,7 @@ def mrr_build_flash_sector_write_driver(
     b.li32(3, ssd_config)
     b.word(_ppc_or(4, 28, 28))
     b.emit("70a00040")
-    b.li32(6, MRR_FLASH_STAGE_BUFFER)
+    b.li32(6, stage_buffer_addr)
     b.word(_ppc_or(7, 24, 24))
     b.li32(25, ssd_flash_program)
     b.word(_ppc_or(0, 25, 25))
@@ -4083,7 +4311,7 @@ def mrr_build_flash_sector_write_driver(
     b.li32(3, ssd_config)
     b.word(_ppc_or(4, 28, 28))
     b.emit("70a00040")
-    b.li32(6, MRR_FLASH_STAGE_BUFFER)
+    b.li32(6, stage_buffer_addr)
     b.word(_e_addi8(7, 1, 0x08))
     b.word(_e_addi8(8, 1, 0x10))
     b.word(_e_addi8(9, 1, 0x18))
@@ -4210,7 +4438,7 @@ def mrr_build_flash_sector_write_driver(
     b.emit("7c008146")
 
     b.emit("01c3")
-    _emit_dto_return_epilogue(b, dto_buffer_addr)
+    _emit_dto_return_epilogue(b, dto_buffer_addr, driver_control_addr=driver_control_addr)
     b.emit("50010054")
     b.emit("1b010828")
     b.emit("0090")

@@ -164,6 +164,7 @@ from contitool.can.bcm import (
     BCM_PASSPORT_DIDS,
     BCM_STATUS_DIDS,
     BcmCanLink,
+    bcm_unit_folder_name,
     can_bcm_adapt_ffb,
     can_bcm_adapt_ffb_from_cluster,
     can_bcm_read_all,
@@ -171,6 +172,8 @@ from contitool.can.bcm import (
     can_bcm_read_keys,
     can_bcm_status,
     can_bcm_write_keys,
+    format_bcm_report_text,
+    save_bcm_session_report,
 )
 from contitool.can.mrr import (
     MRR_BRIDGE_RX_FILTER,
@@ -200,6 +203,7 @@ from contitool.can.elv import (
     can_elv_check_bootloader,
     can_elv_clear_dtc,
     can_elv_read_dflash,
+    can_elv_read_idp,
     can_elv_reset_idac,
     can_elv_status,
     can_elv_virginize,
@@ -253,6 +257,7 @@ from contitool.can.hw_applets import (
     build_j533_can_bridge_applet,
 )
 from contitool.can.ports import SUPPORTED_CAN_INTERFACES, DetectedCanPort, FoundAdapter, discover_adapters, discover_serial_ports
+from contitool.can.canhacker import CanHackerBus, CarBusError, default_channel, default_terminator, parse_device_info
 from contitool.can.j2534 import J2534Device, discover_j2534
 from contitool.can.transport import J533CanLink
 from contitool.can.workflows import (
@@ -299,6 +304,11 @@ __all__ = [
     "DFLASH_ICUS_RESERVED_OFFSET",
     "DFLASH_READER_STUB",
     "DetectedCanPort",
+    "CanHackerBus",
+    "CarBusError",
+    "default_channel",
+    "default_terminator",
+    "parse_device_info",
     "EEPROM_M95640_READER_STUB",
     "EXPECTED_BEACON_SHA256",
     "EXPECTED_CFLASH_FACI_STUB_SHA256",
@@ -514,6 +524,7 @@ __all__ = [
     "BCM_PASSPORT_DIDS",
     "BCM_STATUS_DIDS",
     "BcmCanLink",
+    "bcm_unit_folder_name",
     "can_bcm_adapt_ffb",
     "can_bcm_adapt_ffb_from_cluster",
     "can_bcm_read_all",
@@ -521,6 +532,8 @@ __all__ = [
     "can_bcm_read_keys",
     "can_bcm_status",
     "can_bcm_write_keys",
+    "format_bcm_report_text",
+    "save_bcm_session_report",
     "MRR_BRIDGE_RX_FILTER",
     "MRR_PASSPORT_DIDS",
     "MRR_STATUS_DIDS",
@@ -546,6 +559,7 @@ __all__ = [
     "can_elv_check_bootloader",
     "can_elv_clear_dtc",
     "can_elv_read_dflash",
+    "can_elv_read_idp",
     "can_elv_reset_idac",
     "can_elv_status",
     "can_elv_virginize",

@@ -85,7 +85,7 @@ FPKE_BLOCK_ID = 0x1BFCA2ED
 FPKE_ARM_RESPONSE_ID = 0x1BFCA2EE
 FPKE_CF_CH9_ID = 0x17FA0E14
 
-FPKE_NATIVE_INTERFACES: tuple[str, ...] = ("slcan", "gs_usb", "socketcan", "pcan", "kvaser", "vector")
+FPKE_NATIVE_INTERFACES: tuple[str, ...] = ("slcan", "gs_usb", "socketcan", "pcan", "kvaser", "vector", "canhacker")
 
 # SW 83A (83A920700E, SW 6181) block-stream & CanTp channel-9 addresses
 FPKE_BLOCK_BUFFER = 0xFEDE7820
@@ -128,6 +128,10 @@ FPKE_1711_CALLER_RETURN = 0x000AA748
 FPKE_1691_CALLER_RETURN = 0x000AA6F8
 FPKE_1703_CALLER_R29 = 0xFEDF5AC8
 
+FPKE_STACK_SCAN_START = 0xFEDC2000
+FPKE_STACK_SCAN_END = 0xFEDCD000
+FPKE_STACK_SCAN_CHUNK = 0x100
+
 BFASELR_ADDR = 0xFFC59008
 IDAUTH_ADDR = 0xFFA08000
 IDST_ADDR = 0xFFA08010
@@ -152,6 +156,10 @@ FPKE_1703_RAM_EEL68_ADDR = 0xFEDF52B8      # 76 B: RAM mirror of EEL 0x68 on SW 
 FPKE_1703_RAM_EEL69_ADDR = 0xFEDF4A58      # 32 B: RAM mirror of EEL 0x69 (S0 || S1) on SW 1703
 
 FPKE_STREAM_CHUNK_BYTES = 1024  # 128 x 8-byte CAN frames (~32 ms paced burst: ~26 KB/s, 3.6x watchdog margin & SLCAN-safe)
+
+# MQB AUTOSAR NM wakeup frame (29-bit) to wake solo bench clusters after silent J533 FBL upload (#191, #222)
+FPKE_NM_WAKE_ID = 0x1B000010
+FPKE_NM_WAKE_DATA = bytes.fromhex("1040000000000000")
 
 # Keepalive frames (2 ms apart, ~200 ms cycle; 0x3C0 KL_S+KL15=0x03, 0x663 group 5 master for MFL 0x5BF)
 FPKE_KEEPALIVE_PATTERN: tuple[tuple[int, bytes], ...] = (
@@ -551,7 +559,7 @@ FPKE_PROFILES: dict[str, dict[str, Any]] = {
     },
     "5400": {
         "name": "5400",
-        "target_label": "Audi FPK_E SW 5400 (83A920700D / 83A920800B)",
+        "target_label": "Audi FPK_E SW 5400 (83A920700D)",
         "block_buffer": 0xFEDE78F4,
         "cantp_channel": 9,
         "cantp_ptr": 0xFEDE98B4,
@@ -622,7 +630,7 @@ FPKE_PROFILES: dict[str, dict[str, Any]] = {
         "result_addr": 0xFEDFBB00,
         "marker_addr": 0xFEDFBC00,
         "saved_mpua3_addr": 0xFEDFBC10,
-        "saved_return": 0xFEDC3378,
+        "saved_return": 0xFEDC90A4,
         "caller_return": 0x0009C970,
         "caller_r29": 0xFEDFCC8C,
         "ram_s0_addr": 0xFEDF6C6E,
@@ -635,7 +643,7 @@ FPKE_PROFILES: dict[str, dict[str, Any]] = {
     },
     "4320": {
         "name": "4320",
-        "target_label": "Audi FPK_E SW 4320 (83A920700B)",
+        "target_label": "Audi FPK_E SW 4320 (83A920700B / 83A920800B)",
         "block_buffer": 0xFEDEC0A4,
         "cantp_channel": 9,
         "cantp_ptr": 0xFEDEE038,
@@ -1303,7 +1311,9 @@ class FpkeCanLink:
         self.interface = interface
         self.via_gateway = bool(via_gateway)
         self.ecu_kind = str(ecu_kind or "fpke")
-        self.sw_profile: str | None = sw_profile.strip().lower() if sw_profile else None
+        self._sw_profile: str | None = None
+        self._resolved_saved_return: tuple[str, int] | None = None
+        self.sw_profile = sw_profile.strip().lower() if sw_profile else None
         self._explicit_sw_profile: str | None = self.sw_profile
         self._stack_profile_verified: bool = False
         self.is_closed = False
@@ -1312,6 +1322,8 @@ class FpkeCanLink:
         self.rx_frames = 0
         self._t0 = time.monotonic()
         self._tx_lock = threading.Lock()
+        self._kl15_lock = threading.Lock()
+        self._kl15_cnt = 0
         self._history_lock = threading.Lock()
         self._log_lock = threading.Lock()
         self._history: list[tuple[float, str, int, bool, bytes]] = []
@@ -1357,6 +1369,11 @@ class FpkeCanLink:
 
                 self.bus = J2534Bus(port, bitrate)
                 self._owns_bus = True
+            elif interface == "canhacker":
+                from contitool.can.canhacker import CanHackerBus
+
+                self.bus = CanHackerBus(port or "", bitrate)
+                self._owns_bus = True
             else:
                 kwargs: dict[str, Any] = {
                     "interface": interface,
@@ -1377,6 +1394,17 @@ class FpkeCanLink:
             self.close()
             raise
 
+    @property
+    def sw_profile(self) -> str | None:
+        return self._sw_profile
+
+    @sw_profile.setter
+    def sw_profile(self, value: str | None) -> None:
+        norm = value.strip().lower() if isinstance(value, str) and value.strip() else None
+        if self._sw_profile != norm:
+            self._resolved_saved_return = None
+        self._sw_profile = norm
+
     def attach_log(self, log_path: Path | None) -> None:
         with self._log_lock:
             if self._log_file is not None:
@@ -1391,6 +1419,7 @@ class FpkeCanLink:
         self.is_closed = True
         self.level8_active = False
         self._stack_profile_verified = False
+        self._resolved_saved_return = None
         self._saved_coil_key_flags = None
         self.stop_drive_simulation()
         self.stop_keepalive()
@@ -1480,6 +1509,13 @@ class FpkeCanLink:
     def is_keepalive_running(self) -> bool:
         return self._keepalive_thread is not None and self._keepalive_thread.is_alive()
 
+    def send_kl15_frame(self, *, kl15: bool = True) -> None:
+        """Send one `0x3C0 Klemmen_Status_01` frame with valid `CRC8H2F` and a shared rolling counter."""
+        with self._kl15_lock:
+            cnt = self._kl15_cnt
+            self._kl15_cnt = (cnt + 1) & 0x0F
+        self.send_frame(0x3C0, build_fpke_drive_frame(0x3C0, cnt, kl15=kl15), extended=False)
+
     def start_keepalive(self) -> None:
         if self.via_gateway or self.is_keepalive_running():
             return
@@ -1489,16 +1525,28 @@ class FpkeCanLink:
             self._keepalive_started_at = time.monotonic()
 
         def _loop() -> None:
+            tick = 0
             while not stop.is_set():
+                if getattr(self.bus, "spent", False):
+                    break
+                if tick % 2 == 0:
+                    with contextlib.suppress(Exception):
+                        self.send_frame(FPKE_NM_WAKE_ID, FPKE_NM_WAKE_DATA, extended=True)
+                    if stop.wait(0.002):
+                        break
                 for can_id, payload in FPKE_KEEPALIVE_PATTERN:
-                    if stop.is_set():
+                    if stop.is_set() or getattr(self.bus, "spent", False):
                         break
                     if self.is_drive_simulation_running() and can_id in (0x3C0, 0x3BE):
                         continue
                     with contextlib.suppress(Exception):
-                        self.send_frame(can_id, payload, extended=False)
+                        if can_id == 0x3C0:
+                            self.send_kl15_frame(kl15=True)
+                        else:
+                            self.send_frame(can_id, payload, extended=False)
                     if stop.wait(0.002):
                         break
+                tick += 1
                 stop.wait(0.19)
 
         t = threading.Thread(target=_loop, name="fpke-keepalive", daemon=True)
@@ -1526,14 +1574,15 @@ class FpkeCanLink:
         if enabled:
             self.start_keepalive()
             with contextlib.suppress(Exception):
-                self.send_frame(0x3C0, bytes.fromhex("00000300"), extended=False)
+                self.send_frame(FPKE_NM_WAKE_ID, FPKE_NM_WAKE_DATA, extended=True)
+                self.send_kl15_frame(kl15=True)
                 self.send_frame(0x663, bytes.fromhex("0000000e00000000"), extended=False)
         else:
             self.stop_drive_simulation()
             self.stop_keepalive()
             for _ in range(3):
                 with contextlib.suppress(Exception):
-                    self.send_frame(0x3C0, bytes.fromhex("00000000"), extended=False)
+                    self.send_kl15_frame(kl15=False)
                 time.sleep(0.02)
 
     def send_mfl_button(self, code: int, event: int = 1, hold_s: float = 0.2) -> None:
@@ -2298,7 +2347,11 @@ def fpke_idauth(link: FpkeCanLink, idcode_16b: bytes) -> bytes:
 
 def _resolve_link_profile(link: FpkeCanLink) -> dict[str, Any]:
     """Return the active `FPKE_PROFILES` entry for `link` (defaulting to `'83a'`)."""
-    return fpke_get_profile(getattr(link, "sw_profile", None) or "83a")
+    prof = fpke_get_profile(getattr(link, "sw_profile", None) or "83a")
+    resolved = getattr(link, "_resolved_saved_return", None)
+    if resolved is not None and resolved[0] == prof["name"]:
+        return {**prof, "saved_return": int(resolved[1])}
+    return prof
 
 
 def _probe_link_sw_profile(link: FpkeCanLink, *, force: bool = False) -> str:
@@ -2314,6 +2367,7 @@ def _probe_link_sw_profile(link: FpkeCanLink, *, force: bool = False) -> str:
     if detected:
         if detected != cur:
             link._stack_profile_verified = False
+            link._resolved_saved_return = None
         link.sw_profile = detected
         return detected
     if cur in FPKE_PROFILES:
@@ -2374,11 +2428,37 @@ def _check_fpke_link_support(
     return sup
 
 
+def _scan_live_saved_return(link: FpkeCanLink, prof: dict[str, Any]) -> int | None:
+    """Scan the live stack window for a unique 4-byte-aligned `caller_return` word."""
+    exp = int(prof["caller_return"]).to_bytes(4, "little")
+    matches: list[int] = []
+    for base in range(FPKE_STACK_SCAN_START, FPKE_STACK_SCAN_END, FPKE_STACK_SCAN_CHUNK):
+        chunk_len = min(FPKE_STACK_SCAN_CHUNK, FPKE_STACK_SCAN_END - base)
+        chunk = b""
+        with contextlib.suppress(Exception):
+            chunk = fpke_read_memory_0x23(link, base, chunk_len, timeout=1.0)
+        for off in range(0, len(chunk) - 3, 4):
+            if chunk[off : off + 4] == exp:
+                matches.append(base + off)
+    if len(matches) != 1:
+        return None
+    hit = matches[0]
+    confirm = b""
+    with contextlib.suppress(Exception):
+        confirm = fpke_read_memory_0x23(link, hit, 4, timeout=1.0)
+    if confirm != exp:
+        return None
+    link._resolved_saved_return = (str(prof["name"]), hit)
+    return hit
+
+
 def _refine_link_profile_from_stack(link: FpkeCanLink, *, force: bool = False) -> dict[str, Any]:
     """Refine `link.sw_profile` (`'83a'`, `'5400'`, `'4320'`, `'1703'`, `'1711'`, `'1651'`, `'0640'`, `'0510'`) from the live `0x23`/`0x3D` stack return word."""
     cur = getattr(link, "sw_profile", None)
     if not force and getattr(link, "_stack_profile_verified", False) and cur in FPKE_PROFILES:
         return _resolve_link_profile(link)
+    if force:
+        link._resolved_saved_return = None
     by_saved_ret: dict[int, list[tuple[str, bytes]]] = {}
     for p_name, p_dict in FPKE_PROFILES.items():
         s_addr = int(p_dict["saved_return"])
@@ -2398,8 +2478,12 @@ def _refine_link_profile_from_stack(link: FpkeCanLink, *, force: bool = False) -
             matching = [p_name for p_name, c_bytes in by_saved_ret[s_addr] if ret_word == c_bytes]
             if matching:
                 link.sw_profile = str(cur) if cur in matching else matching[0]
+                link._resolved_saved_return = None
                 link._stack_profile_verified = True
                 return _resolve_link_profile(link)
+    if _scan_live_saved_return(link, _resolve_link_profile(link)) is not None:
+        link._stack_profile_verified = True
+        return _resolve_link_profile(link)
     return _resolve_link_profile(link)
 
 
@@ -2500,8 +2584,8 @@ def fpke_establish_level8(
     if wake_seconds > 0:
         reporter.can_log(
             tr(
-                f"Имитация сети CAN (3C0/663/585/3BE) и пробуждение панели приборов ({wake_seconds:.1f} с)…",
-                f"Starting CAN network keepalive (3C0/663/585/3BE) and waking cluster ({wake_seconds:.1f} s)…",
+                f"Имитация сети CAN (NM 1B000010 + 3C0/663/585/3BE) и пробуждение панели приборов ({wake_seconds:.1f} с)…",
+                f"Starting CAN network keepalive (NM 1B000010 + 3C0/663/585/3BE) and waking cluster ({wake_seconds:.1f} s)…",
             )
         )
         end_wake = time.monotonic() + wake_seconds
@@ -2510,7 +2594,19 @@ def fpke_establish_level8(
             time.sleep(min(0.1, max(0.01, end_wake - time.monotonic())))
 
     reporter.can_log(tr("UDS 10 03 + SecurityAccess 27 03/04 (+0xB80B) + DID 0514 arming", "UDS 10 03 + SecurityAccess 27 03/04 (+0xB80B) + DID 0514 arming"))
-    link.request_uds(b"\x10\x03", 0x50, timeout=2.0)
+    try:
+        link.request_uds(b"\x10\x03", 0x50, timeout=2.0)
+    except TimeoutError:
+        if wake_seconds <= 0 or link.via_gateway:
+            raise
+        # Solo bench clusters can still be waking from CAN sleep after a slow J533 bridge upload (#191, #222).
+        for _ in range(3):
+            with contextlib.suppress(Exception):
+                link.send_frame(FPKE_NM_WAKE_ID, FPKE_NM_WAKE_DATA, extended=True)
+                link.send_kl15_frame(kl15=True)
+            time.sleep(0.05)
+        time.sleep(0.5)
+        link.request_uds(b"\x10\x03", 0x50, timeout=2.0)
     link._stack_profile_verified = False
     if link.gateway_burst is not None:
         # The gateway holds the stream for one profile: the cluster answering now must report that same one
@@ -2669,6 +2765,28 @@ def fpke_establish_level8(
 
     if post_exploit_sleep > 0:
         time.sleep(post_exploit_sleep)
+    while True:
+        try:
+            post_msg = link.receive_frame(FPKE_ARM_RESPONSE_ID, extended=True, timeout=0.02)
+        except TimeoutError:
+            break
+        post_raw = bytes(post_msg.data)
+        if post_raw[:2] in (b"\x14\xed", b"\x14\xee", b"\x14\xef"):
+            with contextlib.suppress(Exception):
+                link.send_frame(FPKE_ARM_ID, bytes.fromhex("0600000000000000"), extended=True)
+            pn_lbl = getattr(link, "_last_ident_pn", "") or "17"
+            sw_lbl = getattr(link, "_last_ident_sw", "") or ""
+            unit_ru = f"{pn_lbl} (ПО {sw_lbl})" if sw_lbl else pn_lbl
+            unit_en = f"{pn_lbl} (SW {sw_lbl})" if sw_lbl else pn_lbl
+            code_hex = post_raw[:2].hex(" ").upper()
+            raise RuntimeError(
+                tr(
+                    f"Приборная панель {unit_ru} отклонила поток данных на 0x1BFCA2EE ({code_hex}: {post_raw.hex(' ').upper()}). "
+                    "Возможна потеря кадров адаптером CAN или несовместимая ревизия ПО.",
+                    f"Instrument cluster {unit_en} rejected the frame stream on 0x1BFCA2EE ({code_hex}: {post_raw.hex(' ').upper()}). "
+                    "Possible CAN adapter frame loss or incompatible firmware revision.",
+                )
+            )
     link.start_keepalive()
 
     try:
@@ -2772,6 +2890,10 @@ def _applet_ram_guard(
                 prof = _resolve_link_profile(link)
                 exp_caller_ret = int(prof["caller_return"]).to_bytes(4, "little")
                 break
+    if saved_return != exp_caller_ret and _scan_live_saved_return(link, prof) is not None:
+        prof = _resolve_link_profile(link)
+        saved_ret_addr = int(prof["saved_return"])
+        saved_return = exp_caller_ret
     if saved_return != exp_caller_ret:
         raise RuntimeError(
             f"Unexpected saved return at 0x{saved_ret_addr:08X}: {saved_return.hex()} "
@@ -2969,7 +3091,7 @@ def fpke_read_region_in_session(
                         now_t = time.monotonic()
                         if was_ka and now_t - last_ka >= 0.18:
                             with contextlib.suppress(Exception):
-                                link.send_frame(0x3C0, b"\x00\x00\x03\x00", extended=False)
+                                link.send_kl15_frame(kl15=True)
                                 link.send_frame(0x663, b"\x00\x00\x00\x0e\x00\x00\x00\x00", extended=False)
                             last_ka = now_t
                         step = min(FPKE_STREAM_CHUNK_BYTES, length - offset)
@@ -3365,7 +3487,7 @@ def can_fpke_full_read(
         reporter=reporter,
     ) as (link, bridged):
         eff_stream = use_stream and (not via_gateway or bridged)
-        eff_wake = min(wake_seconds, 1.5) if bridged else wake_seconds
+        eff_wake = min(wake_seconds, 2.0) if bridged else wake_seconds
         try:
             if ident and getattr(link, "sw_profile", None) is None:
                 link.sw_profile = fpke_detect_sw_profile(ident)
@@ -3729,7 +3851,7 @@ def can_fpke_read_region(
         reporter=reporter,
     ) as (link, bridged):
         eff_stream = use_stream and mode != "known-key" and (not via_gateway or bridged)
-        eff_wake = min(wake_seconds, 1.5) if bridged else wake_seconds
+        eff_wake = min(wake_seconds, 2.0) if bridged else wake_seconds
         try:
             if mode == "known-key":
                 if not fd11_key_hex:
@@ -5099,6 +5221,25 @@ def fpke_write_dflash_blocks_in_session(
                 status, fstatr = struct.unpack_from("<II", raw_res, 0)
                 if status == 1:
                     break
+                if status == 4 and not do_erase and attempt < attempts:
+                    busy_retries += 1
+                    do_erase = True
+                    prog_mask = (
+                        int(
+                            job.get(
+                                "target_mask16",
+                                sum(
+                                    (1 << w)
+                                    for w in range(16)
+                                    if blk_data[w * 4 : (w + 1) * 4] != b"\xff\xff\xff\xff"
+                                ),
+                            )
+                        )
+                        | prog_mask
+                    ) & 0xFFFF
+                    param = struct.pack("<HHI", blk_off, 1, prog_mask << 16) + blk_data
+                    time.sleep(retry_delay)
+                    continue
                 if status == 6 and attempt < attempts:
                     busy_retries += 1
                     time.sleep(retry_delay)
@@ -5143,6 +5284,10 @@ def fpke_trigger_swresa_reset(
     saved_ret_addr = int(prof["saved_return"])
     exp_caller_ret = int(prof["caller_return"]).to_bytes(4, "little")
     cur_saved_ret = fpke_read_memory_0x23(link, saved_ret_addr, 4)
+    if cur_saved_ret != exp_caller_ret and _scan_live_saved_return(link, prof) is not None:
+        prof = _resolve_link_profile(link)
+        saved_ret_addr = int(prof["saved_return"])
+        cur_saved_ret = exp_caller_ret
     if cur_saved_ret != exp_caller_ret:
         raise RuntimeError(
             f"Unexpected saved return at 0x{saved_ret_addr:08X} before SWRESA reset: "
@@ -5161,6 +5306,7 @@ def fpke_trigger_swresa_reset(
         link.receive_uds(timeout=0.25)
     link.level8_active = False
     link._stack_profile_verified = False
+    link._resolved_saved_return = None
 
     if wake_seconds > 0:
         time.sleep(min(1.5, max(0.05, wake_seconds * 0.35)))
@@ -5278,7 +5424,7 @@ def can_fpke_write_dflash(
         needs_level8=True,
         reporter=reporter,
     ) as (link, bridged):
-        eff_wake = min(wake_seconds, 1.5) if bridged else wake_seconds
+        eff_wake = min(wake_seconds, 2.0) if bridged else wake_seconds
         idauth_unlocked = False
         try:
             # Step 1: Level 8 access

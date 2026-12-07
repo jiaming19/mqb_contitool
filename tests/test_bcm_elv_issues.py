@@ -1,4 +1,4 @@
-"""Regression tests for 09 BCM (#112, #118, #123, #126, #131, #152, #70) and 2B ELV (#127, #129) GitHub issues."""
+"""Regression tests for 09 BCM (#112, #118, #123, #126, #131, #152, #70, #215) and 2B ELV (#127, #129, #195) GitHub issues."""
 
 from __future__ import annotations
 
@@ -13,6 +13,9 @@ from contitool.can.bcm import (
     BcmCanLink,
     _enter_bcm_diagnostic_session,
     _request_bcm_cp_challenge,
+    bcm_unit_folder_name,
+    can_bcm_adapt_ffb,
+    can_bcm_read_all,
     can_bcm_read_gfa,
     can_bcm_read_keys,
     can_bcm_status,
@@ -24,6 +27,7 @@ from contitool.core.bcm import (
     BCM_PROFILES,
     BCM_UDS_RX_ID,
     BCM_UDS_TX_ID,
+    BCM_WFS_RX_ID,
     BCM_XCP_RX_ID,
     BCM_XCP_TX_ID,
     bcm_build_job3_injection_stages,
@@ -639,4 +643,687 @@ def test_issues_126_and_131_end_to_end_key_extraction_and_ffb_preservation(
     assert bus.k_ffb == orig_k_ffb
     assert bus.ffb_serials[1] == bytes.fromhex("532B3512")
     assert bus.ffb_counters[1] == (1428).to_bytes(4, "big")
+
+
+# ────────────────────────────── #195: Bench ELV NM Wake, D-PDU RawMode Gating & 29-Bit Fallback ──────────────────────────────
+
+
+def test_issue_195_can_send_direct_wake_allows_unproven_dpdu_rawmode() -> None:
+    """#195: `_can_send_direct_wake` must allow raw wake frames on unproven D-PDU RawMode (`h_tx != 0`),
+    while rejecting `uds_only`, `nonraw`, `spent`, closed `h_tx`, and injected test buses."""
+    from types import SimpleNamespace
+
+    from contitool.can.workflows import _can_send_direct_wake
+
+    def _link_with(**attrs: Any) -> Any:
+        return SimpleNamespace(bus=SimpleNamespace(**attrs))
+
+    unproven_raw = _link_with(
+        h_tx=0x20010142,
+        _raw_prime_unproven=True,
+        every_id_raw=False,
+        spent=False,
+        nonraw=None,
+        uds_only=False,
+    )
+    assert _can_send_direct_wake(unproven_raw, "dpdu", bus=None) is True
+
+    empty_nonraw_dict = _link_with(
+        h_tx=0x20010142,
+        _raw_prime_unproven=True,
+        every_id_raw=False,
+        spent=False,
+        nonraw={},
+        uds_only=False,
+    )
+    assert _can_send_direct_wake(empty_nonraw_dict, "dpdu", bus=None) is True
+
+    assert _can_send_direct_wake(unproven_raw, "dpdu", bus=unproven_raw.bus) is False
+    assert (
+        _can_send_direct_wake(
+            _link_with(h_tx=0x20010142, every_id_raw=False, spent=False, nonraw=None, uds_only=True),
+            "dpdu",
+            bus=None,
+        )
+        is False
+    )
+    assert (
+        _can_send_direct_wake(
+            _link_with(h_tx=0x20010142, every_id_raw=False, spent=False, nonraw={0x710: 1}, uds_only=False),
+            "dpdu",
+            bus=None,
+        )
+        is False
+    )
+    assert (
+        _can_send_direct_wake(
+            _link_with(h_tx=0x20010142, every_id_raw=False, spent=True, nonraw=None, uds_only=False),
+            "dpdu",
+            bus=None,
+        )
+        is False
+    )
+    assert (
+        _can_send_direct_wake(
+            _link_with(h_tx=0, every_id_raw=False, spent=False, nonraw=None, uds_only=False),
+            "dpdu",
+            bus=None,
+        )
+        is False
+    )
+
+
+def test_issue_195_elv_nm_wake_waits_for_live_nm_frame_and_probes_successfully(monkeypatch: pytest.MonkeyPatch) -> None:
+    """#195: `_send_elv_nm_wake` waits for live `0x1B000031` NM_ELV (~85 ms) + settle instead of returning at 45 ms,
+    enabling `_probe_elv_uds_with_wake` to succeed on `0x731 -> 0x79B` over unproven D-PDU RawMode."""
+    from contitool.can import transport, workflows
+    from contitool.can.transport import J533CanLink
+    from contitool.core.elv import ELV_NM_OWN_ID, ELV_NM_WAKE_ID, ELV_NM_WAKE_PAYLOAD, ELV_UDS_RX_ID, ELV_UDS_TX_ID
+    from contitool.progress import OperationReporter
+
+    clock = [100.0]
+
+    def _fake_monotonic() -> float:
+        return clock[0]
+
+    def _fake_sleep(secs: float) -> None:
+        clock[0] += max(0.0, float(secs))
+
+    monkeypatch.setattr(workflows.time, "monotonic", _fake_monotonic)
+    monkeypatch.setattr(workflows.time, "sleep", _fake_sleep)
+    monkeypatch.setattr(transport.time, "monotonic", _fake_monotonic)
+    monkeypatch.setattr(transport.time, "sleep", _fake_sleep)
+
+    class SleepingDpduElvBus:
+        h_tx = 0x20010142
+        _raw_prime_unproven = True
+        every_id_raw = False
+        spent = False
+        nonraw: dict[int, int] = {}
+        uds_only = False
+
+        def __init__(self, *, wake_delay: float | None = 0.085) -> None:
+            self.wake_delay = wake_delay
+            self.first_wake_at: float | None = None
+            self.nm_emitted_at: float | None = None
+            self.awake = False
+            self.sent: list[tuple[float, int, bool, bytes]] = []
+            self.rx: deque[can.Message] = deque()
+
+        def send(self, msg: can.Message, timeout: float | None = None) -> None:
+            raw = bytes(msg.data)
+            self.sent.append((clock[0], msg.arbitration_id, bool(msg.is_extended_id), raw))
+            if msg.arbitration_id == ELV_NM_WAKE_ID and msg.is_extended_id:
+                if self.first_wake_at is None:
+                    self.first_wake_at = clock[0]
+            elif msg.arbitration_id == ELV_UDS_TX_ID and self.awake and raw[:3] == b"\x02\x10\x03":
+                self.rx.append(
+                    can.Message(
+                        arbitration_id=ELV_UDS_RX_ID,
+                        data=bytes.fromhex("065003003201F455"),
+                        is_extended_id=False,
+                    )
+                )
+
+        def recv(self, timeout: float | None = None) -> can.Message | None:
+            if self.rx:
+                return self.rx.popleft()
+            if timeout and timeout > 0:
+                clock[0] += float(timeout)
+            if (
+                self.wake_delay is not None
+                and self.first_wake_at is not None
+                and self.nm_emitted_at is None
+                and clock[0] >= self.first_wake_at + self.wake_delay
+            ):
+                self.nm_emitted_at = clock[0]
+                self.awake = True
+                return can.Message(
+                    arbitration_id=ELV_NM_OWN_ID,
+                    data=bytes.fromhex("3140ffffffffffff"),
+                    is_extended_id=True,
+                )
+            return None
+
+        def shutdown(self) -> None:
+            pass
+
+    # 1. Direct `_send_elv_nm_wake` waits for 0x1B000031 at 85 ms + 30 ms settle and returns early (< 260 ms)
+    bus_wake = SleepingDpduElvBus(wake_delay=0.085)
+    t0 = clock[0]
+    with J533CanLink("VAS6154", interface="dpdu", bus=bus_wake) as link:
+        saw_live = workflows._send_elv_nm_wake(link)
+    elapsed = clock[0] - t0
+    wake_frames = [s for s in bus_wake.sent if s[1] == ELV_NM_WAKE_ID]
+    assert saw_live is True
+    assert len(wake_frames) >= 2
+    assert all(ext and data == ELV_NM_WAKE_PAYLOAD for _, _, ext, data in wake_frames)
+    assert bus_wake.nm_emitted_at is not None
+    assert elapsed >= 0.085 + 0.03 - 1e-6
+    assert elapsed < 0.26
+
+    # 2. Full `_probe_elv_uds_with_wake` wakes unproven D-PDU RawMode ELV and succeeds on 0x731 -> 0x79B
+    bus_probe = SleepingDpduElvBus(wake_delay=0.085)
+    logs: list[str] = []
+    rep = OperationReporter(on_log=lambda ev: logs.append(ev.message))
+    with J533CanLink("VAS6154", interface="dpdu", bus=bus_probe) as link:
+        ok, fbl = workflows._probe_elv_uds_with_wake(link, bus=None, interface="dpdu", reporter=rep)
+        assert (ok, fbl) == (True, False)
+        assert link.UDS_TX_ID == ELV_UDS_TX_ID
+        assert link.UDS_RX_ID == ELV_UDS_RX_ID
+    assert bus_probe.nm_emitted_at is not None
+    tx_731_times = [ts for ts, arb, _, _ in bus_probe.sent if arb == ELV_UDS_TX_ID]
+    assert len(tx_731_times) == 2
+    assert tx_731_times[1] >= bus_probe.nm_emitted_at + 0.03 - 1e-6
+    assert any("0x1B000010" in line for line in logs)
+
+    # 3. Silent bus (no ELV connected) exits cleanly after max_wait having sent at least 3 wake frames
+    bus_silent = SleepingDpduElvBus(wake_delay=None)
+    t_silent = clock[0]
+    with J533CanLink("VAS6154", interface="dpdu", bus=bus_silent) as link:
+        saw_silent = workflows._send_elv_nm_wake(link)
+    assert saw_silent is False
+    assert clock[0] - t_silent >= 0.26 - 1e-6
+    assert sum(1 for _, arb, _, _ in bus_silent.sent if arb == ELV_NM_WAKE_ID) >= 3
+
+
+def test_issue_195_elv_probe_falls_back_to_29bit_uds_after_wake(monkeypatch: pytest.MonkeyPatch) -> None:
+    """#195: when 11-bit `0x731` gets no answer after NM wake, `_probe_elv_uds_with_wake` falls back to
+    29-bit `0x17FC0231 -> 0x17FE0231`, keeps `link.UDS_TX_ID`/`UDS_RX_ID` on the responding pair, and reads DIDs."""
+    from contitool.can import transport, workflows
+    from contitool.can.ecus import _read_ident_dids
+    from contitool.can.transport import J533CanLink
+    from contitool.core.elv import (
+        ELV_NM_OWN_ID,
+        ELV_NM_WAKE_ID,
+        ELV_UDS_EXT_RX_ID,
+        ELV_UDS_EXT_TX_ID,
+        ELV_UDS_RX_ID,
+        ELV_UDS_TX_ID,
+    )
+    from contitool.progress import OperationReporter
+
+    clock = [200.0]
+
+    def _fake_monotonic() -> float:
+        return clock[0]
+
+    def _fake_sleep(secs: float) -> None:
+        clock[0] += max(0.0, float(secs))
+
+    monkeypatch.setattr(workflows.time, "monotonic", _fake_monotonic)
+    monkeypatch.setattr(workflows.time, "sleep", _fake_sleep)
+    monkeypatch.setattr(transport.time, "monotonic", _fake_monotonic)
+    monkeypatch.setattr(transport.time, "sleep", _fake_sleep)
+
+    class Ext29OnlyElvBus:
+        h_tx = 0x20010142
+        _raw_prime_unproven = True
+        every_id_raw = False
+        spent = False
+        nonraw: dict[int, int] = {}
+        uds_only = False
+
+        def __init__(self, *, answer_29bit: bool = True) -> None:
+            self.answer_29bit = answer_29bit
+            self.first_wake_at: float | None = None
+            self.awake = False
+            self.sent: list[tuple[int, bool, bytes]] = []
+            self.rx: deque[can.Message] = deque()
+
+        def _enqueue_isotp_ext(self, payload: bytes) -> None:
+            if len(payload) <= 7:
+                self.rx.append(
+                    can.Message(
+                        arbitration_id=ELV_UDS_EXT_RX_ID,
+                        data=bytes([len(payload)]) + payload.ljust(7, b"\x55"),
+                        is_extended_id=True,
+                    )
+                )
+                return
+            self.rx.append(
+                can.Message(
+                    arbitration_id=ELV_UDS_EXT_RX_ID,
+                    data=bytes([0x10 | (len(payload) >> 8), len(payload) & 0xFF]) + payload[:6],
+                    is_extended_id=True,
+                )
+            )
+            for seq, off in enumerate(range(6, len(payload), 7), start=1):
+                self.rx.append(
+                    can.Message(
+                        arbitration_id=ELV_UDS_EXT_RX_ID,
+                        data=bytes([0x20 | (seq & 0x0F)]) + payload[off : off + 7].ljust(7, b"\x55"),
+                        is_extended_id=True,
+                    )
+                )
+
+        def send(self, msg: can.Message, timeout: float | None = None) -> None:
+            raw = bytes(msg.data)
+            self.sent.append((msg.arbitration_id, bool(msg.is_extended_id), raw))
+            if msg.arbitration_id == ELV_NM_WAKE_ID and msg.is_extended_id:
+                if self.first_wake_at is None:
+                    self.first_wake_at = clock[0]
+                return
+            if not (self.answer_29bit and self.awake and msg.arbitration_id == ELV_UDS_EXT_TX_ID and msg.is_extended_id):
+                return
+            if not raw or (raw[0] >> 4) != 0:
+                return
+            req = raw[1 : 1 + (raw[0] & 0x0F)]
+            if req == b"\x10\x03":
+                self._enqueue_isotp_ext(b"\x50\x03\x00\x32\x01\xf4")
+            elif req == b"\x22\xf1\x87":
+                self._enqueue_isotp_ext(b"\x62\xf1\x873Q0905861  ")
+            elif req[:1] == b"\x22":
+                self._enqueue_isotp_ext(b"\x7f\x22\x31")
+
+        def recv(self, timeout: float | None = None) -> can.Message | None:
+            if self.rx:
+                return self.rx.popleft()
+            if timeout and timeout > 0:
+                clock[0] += float(timeout)
+            if self.first_wake_at is not None and not self.awake and clock[0] >= self.first_wake_at + 0.085:
+                self.awake = True
+                return can.Message(
+                    arbitration_id=ELV_NM_OWN_ID,
+                    data=bytes.fromhex("3140ffffffffffff"),
+                    is_extended_id=True,
+                )
+            return None
+
+        def shutdown(self) -> None:
+            pass
+
+    # 1. 29-bit fallback succeeds and `_read_ident_dids` immediately reads passport on 0x17FC0231 -> 0x17FE0231
+    bus_ext = Ext29OnlyElvBus(answer_29bit=True)
+    with J533CanLink("VAS6154", interface="dpdu", bus=bus_ext) as link:
+        ok, fbl = workflows._probe_elv_uds_with_wake(link, bus=None, interface="dpdu", reporter=OperationReporter())
+        assert (ok, fbl) == (True, False)
+        assert link.UDS_TX_ID == ELV_UDS_EXT_TX_ID
+        assert link.UDS_RX_ID == ELV_UDS_EXT_RX_ID
+        ident = _read_ident_dids(link)
+    assert any(item["did"] == "F187" and item["value"] == "3Q0905861" for item in ident)
+    assert any(arb == ELV_UDS_EXT_TX_ID and ext for arb, ext, _ in bus_ext.sent)
+
+    # 2. If neither 11-bit nor 29-bit answers, default 11-bit UDS IDs are restored
+    bus_dead = Ext29OnlyElvBus(answer_29bit=False)
+    with J533CanLink("VAS6154", interface="dpdu", bus=bus_dead) as link:
+        ok_dead, fbl_dead = workflows._probe_elv_uds_with_wake(
+            link, bus=None, interface="dpdu", reporter=OperationReporter()
+        )
+        assert (ok_dead, fbl_dead) == (False, False)
+        assert link.UDS_TX_ID == ELV_UDS_TX_ID
+        assert link.UDS_RX_ID == ELV_UDS_RX_ID
+
+
+# ────────────────────────────── 09 BCM WFS 7F 80 02 35 (GFA Mismatch Auto-Recovery & GUI CP Guard) ──────────────────────────────
+
+
+def test_bcm_wfs_80_02_nrc35_auto_recovers_via_xcp_gfa_fallback() -> None:
+    """When provided GFA mismatches 09 BCM's stored GFA (causing 7F 80 02 35 NRC 0x35 invalidKey),
+    `can_bcm_adapt_ffb` auto-reads the actual BCM GFA over XCP and retries 80 01 + 80 02."""
+    actual_bcm_gfa = bytes.fromhex("a0a1a2a3a4a5a6a7a8a9aaabacadaeaf")
+    wrong_cluster_gfa = bytes.fromhex("0102030405060708090a0b0c0d0e0f10")
+    k_ffb = bytes.fromhex("112233445566778899aabbccddeeff00")
+
+    bus = FakeBcmBus(profile_id="ea_0511", gfa=actual_bcm_gfa, freq_code=0x03)
+    res = can_bcm_adapt_ffb(
+        "fake",
+        gfa=wrong_cluster_gfa,
+        k_ffb=k_ffb,
+        keys=[{"serial_id": "532B3512", "rolling_counter": 100}],
+        interface="slcan",
+        bus=bus,
+    )
+    assert res["gfa_source"] == "bcm_xcp_fallback"
+    assert res["gfa_hex"] == actual_bcm_gfa.hex()
+    assert res["k_ffb_hex"] == k_ffb.hex()
+    assert bus.k_ffb == k_ffb
+    assert bus.ffb_serials[1] == bytes.fromhex("532B3512")
+    assert bus.ffb_counters[1] == (100).to_bytes(4, "big")
+
+
+@pytest.mark.parametrize(
+    "lang,expected_tokens",
+    [
+        ("ru", ("7F 80 02 35", "NRC 0x35", "GFA", "2E 00BD")),
+        ("en", ("7F 80 02 35", "NRC 0x35", "GFA", "2E 00BD")),
+    ],
+)
+def test_bcm_wfs_80_02_nrc35_raises_clear_bilingual_error_when_fallback_unavailable(
+    lang: str,
+    expected_tokens: tuple[str, ...],
+) -> None:
+    """When XCP fallback is impossible (unverified profile, silent XCP, or XCP GFA matches provided),
+    `can_bcm_adapt_ffb` raises a clear bilingual RuntimeError explaining the 7F 80 02 35 GFA mismatch."""
+    set_lang(lang)
+    actual_bcm_gfa = bytes.fromhex("a0a1a2a3a4a5a6a7a8a9aaabacadaeaf")
+    wrong_cluster_gfa = bytes.fromhex("0102030405060708090a0b0c0d0e0f10")
+    k_ffb = bytes.fromhex("112233445566778899aabbccddeeff00")
+
+    # 1. Unverified BCM SW profile -> cannot XCP fallback -> direct clear error
+    class UnverifiedBcmBus(FakeBcmBus):
+        def _handle_uds(self, pdu: bytes) -> None:
+            if pdu == b"\x22\xf1\x87":
+                self._enqueue_isotp(BCM_UDS_RX_ID, b"\x62\xf1\x875Q0937084ZZ ")
+                return
+            if pdu == b"\x22\xf1\x89":
+                self._enqueue_isotp(BCM_UDS_RX_ID, b"\x62\xf1\x899999")
+                return
+            super()._handle_uds(pdu)
+
+    bus_unv = UnverifiedBcmBus(profile_id="ea_0511", gfa=actual_bcm_gfa, freq_code=0x03)
+    with pytest.raises(RuntimeError) as exc_unv:
+        can_bcm_adapt_ffb(
+            "fake",
+            gfa=wrong_cluster_gfa,
+            k_ffb=k_ffb,
+            keys=[{"serial_id": "532B3512", "rolling_counter": 100}],
+            interface="slcan",
+            bus=bus_unv,
+        )
+    msg_unv = str(exc_unv.value)
+    for tok in expected_tokens:
+        assert tok in msg_unv
+
+    # 2. Verified profile where XCP fails during fallback -> clear error with XCP detail
+    class SilentXcpBcmBus(FakeBcmBus):
+        def send(self, msg: can.Message, timeout: float | None = None) -> None:
+            if msg.arbitration_id == BCM_XCP_TX_ID:
+                self._enqueue_frame(BCM_XCP_RX_ID, b"\xfe\x25\x00\x00\x00\x00\x00\x00")
+                return
+            super().send(msg, timeout=timeout)
+
+    bus_noxcp = SilentXcpBcmBus(profile_id="ea_0511", gfa=actual_bcm_gfa, freq_code=0x03)
+    with pytest.raises(RuntimeError) as exc_noxcp:
+        can_bcm_adapt_ffb(
+            "fake",
+            gfa=wrong_cluster_gfa,
+            k_ffb=k_ffb,
+            keys=[{"serial_id": "532B3512", "rolling_counter": 100}],
+            interface="slcan",
+            bus=bus_noxcp,
+        )
+    msg_noxcp = str(exc_noxcp.value)
+    for tok in expected_tokens:
+        assert tok in msg_noxcp
+
+    # 3. Verified profile where BCM always rejects 80 02 with NRC 0x35 even after XCP GFA fallback
+    class AlwaysNrc35BcmBus(FakeBcmBus):
+        def _handle_wfs(self, pdu: bytes) -> None:
+            if pdu[:2] == b"\x80\x02":
+                self._enqueue_isotp(BCM_WFS_RX_ID, b"\x7f\x80\x02\x35")
+                return
+            super()._handle_wfs(pdu)
+
+    bus_always35 = AlwaysNrc35BcmBus(profile_id="ea_0511", gfa=actual_bcm_gfa, freq_code=0x03)
+    with pytest.raises(RuntimeError) as exc_retry35:
+        can_bcm_adapt_ffb(
+            "fake",
+            gfa=wrong_cluster_gfa,
+            k_ffb=k_ffb,
+            keys=[{"serial_id": "532B3512", "rolling_counter": 100}],
+            interface="slcan",
+            bus=bus_always35,
+        )
+    msg_retry35 = str(exc_retry35.value)
+    for tok in expected_tokens:
+        assert tok in msg_retry35
+
+
+def test_gui_bcm_screen_skips_cluster_gfa_prefill_when_cp_active() -> None:
+    """GUI BcmScreen must NOT prefill cluster 17 GFA into the 09 BCM GFA field when cp_active is True,
+    while still prefilling it when cp_active is False."""
+    from contitool.gui.app import create_window
+
+    set_lang("en")
+    app, win = create_window()
+    try:
+        cluster_gfa = "0102030405060708090A0B0C0D0E0F10"
+        cluster_kc = "1112131415161718191A1B1C1D1E1F20"
+        cluster_kffb = "2122232425262728292A2B2C2D2E2F30"
+        cluster_mat = {
+            "gfa_hex": cluster_gfa,
+            "kc_hex": cluster_kc,
+            "k_ffb_hex": cluster_kffb,
+            "active_transponders": [{"slot_number": 1, "display_id": "532B3512", "rolling_counter": 42}],
+        }
+
+        bus = FakeBcmBus(profile_id="ea_0511", freq_code=0x03)
+        st = can_bcm_status("fake", interface="slcan", bus=bus)
+
+        # 1. With cp_active=True: cluster GFA must NOT be copied into ed_ffb_gfa / _draft_ffb_gfa
+        st_cp = dict(st, status=dict(st["status"], cp_active=True))
+        win.bcm_screen.open_from_discovered(None)
+        win.bcm_screen._on_status_read(st_cp)
+        win.bcm_screen._apply_cluster_material_to_drafts(cluster_mat)
+        win.bcm_screen.select("ffb")
+        app.processEvents()
+        assert win.bcm_screen._draft_ffb_gfa is None
+        assert win.bcm_screen.ed_ffb_gfa.text() == ""
+        assert win.bcm_screen.ed_ffb_kc.text().upper() == cluster_kc
+        assert win.bcm_screen.ed_ffb_kffb.text().upper() == cluster_kffb
+
+        # 2. With cp_active=False: cluster GFA IS prefilled normally
+        st_ok = dict(st, status=dict(st["status"], cp_active=False))
+        win.bcm_screen._on_status_read(st_ok)
+        win.bcm_screen._apply_cluster_material_to_drafts(cluster_mat)
+        win.bcm_screen.select("ffb")
+        app.processEvents()
+        assert win.bcm_screen._draft_ffb_gfa == cluster_gfa
+        assert win.bcm_screen.ed_ffb_gfa.text().upper() == cluster_gfa
+
+        # 3. If cp_active=True arrives AFTER cluster GFA was prefilled, stale cluster GFA is cleared
+        win.bcm_screen._on_status_read(st_cp)
+        win.bcm_screen.select("ffb")
+        app.processEvents()
+        assert win.bcm_screen._draft_ffb_gfa is None
+        assert win.bcm_screen.ed_ffb_gfa.text() == ""
+    finally:
+        win.close()
+
+
+def test_issue_215_bcm_automatic_session_report_logging_with_full_k_ffb_and_key_ids(tmp_path: Path) -> None:
+    """#215: BCM readouts automatically create `bcm_report.txt` + `bcm_report.json` under `<out_root>/<PN>_<FAZIT>/dumps/...`
+    containing full unmasked IKA, GFA, whole-length K_ffb (32 hex), and all FFB KeyIDs + counters while console logs remain masked."""
+    import json
+
+    from contitool.gui.app import create_window
+    from contitool.progress import OperationReporter
+
+    set_lang("en")
+    orig_ika = bytes.fromhex("112233445566778899aabbccddeeff01")
+    orig_gfa = bytes.fromhex("a0a1a2a3a4a5a6a7a8a9aaabacadaeaf")
+    orig_k_ffb = bytes.fromhex("cafebabefeedface0123456789abcdef")
+
+    class FazitBcmBus(FakeBcmBus):
+        def _handle_uds(self, pdu: bytes) -> None:
+            if pdu == b"\x22\xf1\x7c":
+                self._enqueue_isotp(BCM_UDS_RX_ID, b"\x62\xf1\x7cTST-BCM01.02.2600000001")
+                return
+            super()._handle_uds(pdu)
+
+    bus = FazitBcmBus(profile_id="ea_0511", ika=orig_ika, gfa=orig_gfa, freq_code=0x03)
+    bus.k_ffb = orig_k_ffb
+    bus.ffb_serials[1] = bytes.fromhex("532B3512")
+    bus.ffb_counters[1] = (1428).to_bytes(4, "big")
+    bus.ffb_serials[2] = bytes.fromhex("A1B2C3D4")
+    bus.ffb_counters[2] = (77).to_bytes(4, "big")
+    bus.ffb_learned_mask = (1 << 1) | (1 << 2)
+    bus.ffb_synced_mask = (1 << 1) | (1 << 2)
+    bus._sync_ffb_ram_mirror()
+
+    expected_unit = bcm_unit_folder_name(
+        {"part_number": "5Q0937084EA", "fazit": "TST-BCM01.02.2600000001"}
+    )
+    assert expected_unit == "5Q0937084EA_TST-BCM01.02.2600000001"
+
+    # 1. can_bcm_read_all writes bcm_report.txt + bcm_report.json under <PN>_<FAZIT>/dumps/
+    res_all = can_bcm_read_all("fake", interface="slcan", bus=bus, out_root=tmp_path)
+    all_txt = Path(res_all["report_txt_path"])
+    all_json = Path(res_all["report_json_path"])
+    assert all_txt.is_file() and all_json.is_file()
+    assert expected_unit in all_txt.parts and "dumps" in all_txt.parts
+    txt_all_body = all_txt.read_text(encoding="utf-8")
+    assert "5Q0937084EA" in txt_all_body
+    assert "TST-BCM01.02.2600000001" in txt_all_body
+    assert "532B3512" in txt_all_body and "1428" in txt_all_body
+    assert "A1B2C3D4" in txt_all_body and "77" in txt_all_body
+
+    # 2. can_bcm_read_gfa writes full unmasked GFA + K_ffb + KeyIDs + pre-wipe bcm_ffb_backup.json
+    gfa_logs: list[str] = []
+    rep_gfa = OperationReporter(on_log=lambda ev: gfa_logs.append(ev.message))
+    res_gfa = can_bcm_read_gfa("fake", interface="slcan", bus=bus, out_root=tmp_path, reporter=rep_gfa)
+    gfa_txt = Path(res_gfa["report_txt_path"])
+    gfa_dir = Path(res_gfa["session_dir"])
+    assert gfa_txt.is_file()
+    assert (gfa_dir / "bcm_ffb_backup.json").is_file()
+    gfa_txt_body = gfa_txt.read_text(encoding="utf-8")
+    assert orig_gfa.hex().upper() in gfa_txt_body
+    assert orig_k_ffb.hex().upper() in gfa_txt_body
+    assert "532B3512" in gfa_txt_body
+    # Console logs remain masked
+    assert all(orig_k_ffb.hex().upper() not in line.upper() for line in gfa_logs)
+
+    # 3. can_bcm_read_keys writes full unmasked IKA + GFA + K_ffb (32 hex) + KeyIDs + bcm_keys.json + bcm_ffb_backup.json
+    key_logs: list[str] = []
+    rep_keys = OperationReporter(on_log=lambda ev: key_logs.append(ev.message))
+    res_keys = can_bcm_read_keys("fake", interface="slcan", bus=bus, out_root=tmp_path, reporter=rep_keys)
+    keys_dir = Path(res_keys["session_dir"])
+    keys_txt = Path(res_keys["report_txt_path"])
+    keys_json = Path(res_keys["report_json_path"])
+    assert keys_txt.is_file() and keys_json.is_file()
+    assert (keys_dir / "bcm_keys.json").is_file()
+    assert (keys_dir / "bcm_ffb_backup.json").is_file()
+    assert expected_unit in keys_dir.parts and "dumps" in keys_dir.parts
+    keys_txt_body = keys_txt.read_text(encoding="utf-8")
+    assert orig_ika.hex().upper() in keys_txt_body
+    assert orig_gfa.hex().upper() in keys_txt_body
+    assert orig_k_ffb.hex().upper() in keys_txt_body
+    assert "532B3512" in keys_txt_body and "A1B2C3D4" in keys_txt_body
+    parsed_json = json.loads(keys_json.read_text(encoding="utf-8"))
+    assert parsed_json["ika_hex"] == orig_ika.hex()
+    assert parsed_json["gfa_working_hex"] == orig_gfa.hex()
+    assert parsed_json["k_ffb_hex"] == orig_k_ffb.hex()
+    assert all(orig_ika.hex().upper() not in line.upper() for line in key_logs)
+    assert all(orig_k_ffb.hex().upper() not in line.upper() for line in key_logs)
+
+    # 4. GUI BcmScreen shows full-length K_ffb on CP keys page and emits report note
+    app, win = create_window()
+    try:
+        notes: list[str] = []
+        win.bcm_screen.note.connect(notes.append)
+        win.bcm_screen.open_from_discovered(None, auto_read=False)
+        win.bcm_screen._on_keys_read(res_keys)
+        win.bcm_screen.select("cp_keys")
+        app.processEvents()
+        assert win.bcm_screen._k_ffb_hex == orig_k_ffb.hex()
+        assert win.bcm_screen.ed_read_kffb.text().upper() == orig_k_ffb.hex().upper()
+        assert any("bcm_report.txt" in n for n in notes)
+    finally:
+        win.close()
+
+    # 5. RC15 review checks: real CP Status / 0x0440 / LE / Sync / Status lines in bcm_report.txt
+    assert "CP Status       : OK (inactive)" in keys_txt_body
+    from contitool.can.bcm import format_bcm_report_text
+
+    assert "CP Status       : ACTIVE (SAFE CP) (0x03DE=31)" in format_bcm_report_text(
+        {"status": {"cp_active_fault": True, "cp_mismatch_counter": 31}}
+    )
+    assert "0x0440=" in keys_txt_body
+    assert "KeyID=532B3512 (LE=12352B53)" in keys_txt_body
+    assert "Sync=0x00" in keys_txt_body
+    assert "Status=learned,synced" in keys_txt_body
+
+    # 6. CRITICAL privacy check: Problem Report ZIP (dumps=None) must NEVER sweep bcm_report.*
+    #    and mask_ids() must redact active_ika_hex / new_gfa_hex / pdu_80_01_hex / parenthesized IKA!
+    import zipfile
+    from contitool import report as report_mod
+
+    zpath = report_mod.build_report_zip(
+        tmp_path / "problem_report.zip",
+        report_mod.Failure(
+            title="bcm_keys",
+            message=f"WARNING: new IKA ({orig_ika.hex().upper()}) failed",
+            started=0.0,
+        ),
+        {"os": "test"},
+        f'active_ika_hex: "{orig_ika.hex()}"\nK_ffb={orig_k_ffb.hex().upper()}\n',
+        tmp_path,
+        driver_dirs=[],
+        dumps=None,
+    )
+    with zipfile.ZipFile(zpath) as zf:
+        names = [Path(n).name for n in zf.namelist()]
+        assert "bcm_report.txt" not in names
+        assert "bcm_report.json" not in names
+        assert "bcm_keys.json" not in names
+        assert "bcm_ffb_backup.json" not in names
+        all_zip_text = "\n".join(zf.read(n).decode("utf-8", errors="ignore") for n in zf.namelist())
+        assert orig_ika.hex().lower() not in all_zip_text.lower()
+        assert orig_gfa.hex().lower() not in all_zip_text.lower()
+        assert orig_k_ffb.hex().lower() not in all_zip_text.lower()
+
+    masked_json = report_mod.mask_ids(
+        json.dumps({
+            "active_ika_hex": orig_ika.hex(),
+            "new_gfa_hex": orig_gfa.hex(),
+            "pdu_80_01_hex": "8001" + orig_k_ffb.hex(),
+            "pdu_80_02_hex": "8002" + orig_gfa.hex(),
+        })
+    )
+    assert orig_ika.hex() not in masked_json
+    assert orig_gfa.hex() not in masked_json
+    assert orig_k_ffb.hex() not in masked_json
+
+    # 7. Path sanitization (../ and Win32 reserved device names like CON.1)
+    assert ".." not in bcm_unit_folder_name({}, {"id": "../../etc/passwd"})
+    assert bcm_unit_folder_name({"part_number": "CON.1", "fazit": ""}).startswith("bcm_")
+
+    # 8. OSError resilience: can_bcm_read_keys must NOT lose extracted keys if disk save fails,
+    #    and save_bcm_session_report must not attach phantom report paths on write failure.
+    from contitool.can import bcm as bcm_can_mod
+
+    read_only_file = tmp_path / "not_a_dir"
+    read_only_file.write_text("blocker", encoding="utf-8")
+    warn_msgs: list[str] = []
+    rep_err = OperationReporter(on_log=lambda ev: warn_msgs.append(ev.message) if ev.level == "warning" else None)
+    res_io = can_bcm_read_keys("fake", interface="slcan", bus=bus, session_dir=read_only_file, reporter=rep_err)
+    assert res_io["ika_hex"] == orig_ika.hex()
+    assert res_io["k_ffb_hex"] == orig_k_ffb.hex()
+    assert "report_txt_path" not in res_io
+    assert "output_path" not in res_io
+    assert warn_msgs
+
+    # 9. Partial can_bcm_write_keys failure after 2E 00BE commits new_ika saves bcm_write_keys_partial report
+    new_ika = bytes.fromhex("fedcba98765432100123456789abcdef")
+    new_gfa = bytes.fromhex("5566778899aabbccddeeff0011223344")
+
+    class FailGfaAfterIkaBus(FazitBcmBus):
+        def _handle_uds(self, pdu: bytes) -> None:
+            if pdu[:3] == b"\x2e\x00\xbd":
+                self._enqueue_isotp(BCM_UDS_RX_ID, b"\x7f\x2e\x22")
+                return
+            super()._handle_uds(pdu)
+
+    bus_partial = FailGfaAfterIkaBus(profile_id="ea_0511", ika=orig_ika, gfa=orig_gfa, freq_code=0x03)
+    partial_root = tmp_path / "partial_write"
+    with pytest.raises(RuntimeError, match=new_ika.hex().upper()):
+        bcm_can_mod.can_bcm_write_keys(
+            "fake",
+            current_ika=orig_ika,
+            new_ika=new_ika,
+            new_gfa=new_gfa,
+            interface="slcan",
+            bus=bus_partial,
+            out_root=partial_root,
+        )
+    partial_reports = list(partial_root.rglob("bcm_report.txt"))
+    assert len(partial_reports) == 1
+    partial_txt = partial_reports[0].read_text(encoding="utf-8")
+    assert "write_keys_partial" in partial_txt
+    assert new_ika.hex().upper() in partial_txt
+
+
+
+
 

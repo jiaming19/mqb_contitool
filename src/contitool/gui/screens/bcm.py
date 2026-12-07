@@ -70,6 +70,7 @@ from contitool.gui.widgets.page import (
     vdivider,
 )
 from contitool.gui.worker import OperationRunner
+from contitool.gui.workspace import _remember_recent
 from contitool.i18n import subscribe_lang_change, tr
 
 BCM_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
@@ -235,6 +236,8 @@ class BcmScreen(QWidget):
         self._profile_override: str = ""  # "", "ea_0511", "dd_0273"
         self._ika_hex: str = ""
         self._gfa_hex: str = ""
+        self._k_ffb_hex: str = ""
+        self._last_report_path: str = ""
         self._cluster_material: dict[str, Any] | None = None
         self._cluster_source_manual: bool = False
         self._ffb_drafts_dirty: bool = False
@@ -312,6 +315,8 @@ class BcmScreen(QWidget):
         self._dtcs = None
         self._ika_hex = ""
         self._gfa_hex = ""
+        self._k_ffb_hex = ""
+        self._last_report_path = ""
         self._profile_override = ""
         self._profile = bcm_detect_profile()
         self._via_gateway = False
@@ -976,6 +981,25 @@ class BcmScreen(QWidget):
         )
         sec_read.body.addWidget(c_gfa)
 
+        self.ed_read_kffb = QLineEdit(self._k_ffb_hex.upper())
+        self.ed_read_kffb.setFont(mono_font(12))
+        self.ed_read_kffb.setReadOnly(True)
+        self.ed_read_kffb.setCursorPosition(0)
+        self.ed_read_kffb.setPlaceholderText(tr("Считывается автоматически при чтении IKA / GFA…", "Read automatically during IKA / GFA extraction…"))
+        btn_cp_kffb = button(tr("Копировать", "Copy"), "InlineBtn", slot=lambda: self._copy_hex(self.ed_read_kffb.text(), "K_ffb"))
+        c_kffb, _ = self._field_box(
+            tr("СЕКРЕТ РАДИОКАНАЛА K_ffb (16 Б, NvM 0x02)", "FFB CHANNEL SECRET K_ffb (16 B, NvM 0x02)"),
+            self.ed_read_kffb,
+            badge_text="16 B" if self._k_ffb_hex else "",
+            badge_tone="ok" if self._k_ffb_hex else "muted",
+            trailing=(btn_cp_kffb,),
+            tip=tr(
+                "Полный 16-байтный секрет радиоключей FFB (автоматически сохраняется в bcm_report.txt / bcm_report.json)",
+                "Full 16-byte FFB remote key secret (automatically logged to bcm_report.txt / bcm_report.json)",
+            ),
+        )
+        sec_read.body.addWidget(c_kffb)
+
         btn_read_both = button(tr("Считать IKA + GFA", "Read IKA + GFA"), "PrimaryBtn", slot=self.action_read_keys)
         btn_read_gfa = button(tr("Только GFA (Job 5)", "GFA only (Job 5)"), slot=self.action_read_gfa)
         bridge_tip = self._bridge_blocked_tip() if bridge_blocked else ""
@@ -1125,10 +1149,12 @@ class BcmScreen(QWidget):
         # Row 1: GFA + Frequency
         r1 = QHBoxLayout()
         r1.setSpacing(10)
+        cp_active = bool(st.get("cp_active"))
+        gfa_fallback = "" if cp_active else (cm.get("gfa_hex") or "")
         gfa_val = (
             self._draft_ffb_gfa
             if self._draft_ffb_gfa is not None
-            else (self._gfa_hex or cm.get("gfa_hex") or "")
+            else (self._gfa_hex or gfa_fallback)
         ).upper()
         self.ed_ffb_gfa = QLineEdit(gfa_val)
         self.ed_ffb_gfa.setFont(mono_font(12))
@@ -1594,8 +1620,13 @@ class BcmScreen(QWidget):
             self._draft_ffb_kc = str(mat["kc_hex"]).upper()
         if mat.get("k_ffb_hex"):
             self._draft_ffb_kffb = str(mat["k_ffb_hex"]).upper()
-        if mat.get("gfa_hex") and self._draft_ffb_gfa is None and not self._gfa_hex:
-            self._draft_ffb_gfa = str(mat["gfa_hex"]).upper()
+        if mat.get("gfa_hex") and not self._gfa_hex:
+            cm_gfa = str(mat["gfa_hex"]).upper()
+            if self._status.get("cp_active"):
+                if self._draft_ffb_gfa == cm_gfa:
+                    self._draft_ffb_gfa = None
+            elif self._draft_ffb_gfa is None:
+                self._draft_ffb_gfa = cm_gfa
         bcm_by_slot = {
             int(s["slot"]): s
             for s in (self._status.get("ffb_slots") or [])
@@ -1775,10 +1806,17 @@ class BcmScreen(QWidget):
             return False
         return True
 
+    def _record_session_report(self, res: dict[str, Any]) -> None:
+        txt_path = str(res.get("report_txt_path") or "")
+        if txt_path:
+            self._last_report_path = txt_path
+            self.note.emit(tr(f"Отчёт 09 BCM сохранён: {txt_path}", f"09 BCM report saved: {txt_path}"))
+
     def action_read_all(self) -> None:
         if self.runner.is_busy or not ensure_ready(self.conn, self):
             return
         port, iface = self.conn.port, self.conn.interface
+        out_root = self.conn.out_dir
         sw_prof = self._selected_sw_profile()
         via_gw, gw_br, gw_ch = self._via_gateway, self._gateway_bridge, self._gateway_channel
         gen = self._session_gen
@@ -1792,6 +1830,7 @@ class BcmScreen(QWidget):
                 gateway_channel=gw_ch,
                 sw_profile=sw_prof,
                 include_keys=False,
+                out_root=out_root,
                 reporter=rep,
             ),
             on_success=lambda res, g=gen: self._on_all_read(res, expected_gen=g),
@@ -1819,9 +1858,12 @@ class BcmScreen(QWidget):
                 self._draft_new_gfa = self._gfa_hex.upper()
             if not self._ffb_drafts_dirty:
                 self._draft_ffb_gfa = self._gfa_hex.upper()
-        if res.get("k_ffb_hex") and not self._ffb_drafts_dirty:
-            self._draft_ffb_kffb = str(res["k_ffb_hex"]).upper()
+        if res.get("k_ffb_hex"):
+            self._k_ffb_hex = str(res["k_ffb_hex"])
+            if not self._ffb_drafts_dirty:
+                self._draft_ffb_kffb = self._k_ffb_hex.upper()
         self._sync_ffb_drafts_from_state()
+        self._record_session_report(res)
         self.refresh()
         self.changed.emit()
 
@@ -1829,6 +1871,7 @@ class BcmScreen(QWidget):
         if self.runner.is_busy or not ensure_ready(self.conn, self):
             return
         port, iface = self.conn.port, self.conn.interface
+        out_root = self.conn.out_dir
         sw_prof = self._selected_sw_profile()
         via_gw, gw_br, gw_ch = self._via_gateway, self._gateway_bridge, self._gateway_channel
         gen = self._session_gen
@@ -1842,6 +1885,7 @@ class BcmScreen(QWidget):
                 gateway_channel=gw_ch,
                 sw_profile=sw_prof,
                 include_nvm_slots=True,
+                out_root=out_root,
                 reporter=rep,
             ),
             on_success=lambda res, g=gen: self._on_status_read(res, expected_gen=g),
@@ -1859,6 +1903,7 @@ class BcmScreen(QWidget):
         if isinstance(res.get("profile"), dict):
             self._profile = res["profile"]
         self._sync_ffb_drafts_from_state()
+        self._record_session_report(res)
         self.refresh()
         self.changed.emit()
 
@@ -1870,6 +1915,7 @@ class BcmScreen(QWidget):
         if self.runner.is_busy:
             return
         port, iface = self.conn.port, self.conn.interface
+        out_root = self.conn.out_dir
         sw_prof = self._selected_sw_profile()
         via_gw, gw_br, gw_ch = self._via_gateway, self._gateway_bridge, self._gateway_channel
         gen = self._session_gen
@@ -1882,6 +1928,7 @@ class BcmScreen(QWidget):
                 gateway_bridge=gw_br,
                 gateway_channel=gw_ch,
                 sw_profile=sw_prof,
+                out_root=out_root,
                 reporter=rep,
             ),
             on_success=lambda res, g=gen: self._on_keys_read(res, expected_gen=g),
@@ -1895,6 +1942,7 @@ class BcmScreen(QWidget):
         if self.runner.is_busy:
             return
         port, iface = self.conn.port, self.conn.interface
+        out_root = self.conn.out_dir
         sw_prof = self._selected_sw_profile()
         via_gw, gw_br, gw_ch = self._via_gateway, self._gateway_bridge, self._gateway_channel
         gen = self._session_gen
@@ -1907,6 +1955,7 @@ class BcmScreen(QWidget):
                 gateway_bridge=gw_br,
                 gateway_channel=gw_ch,
                 sw_profile=sw_prof,
+                out_root=out_root,
                 reporter=rep,
             ),
             on_success=lambda res, g=gen: self._on_keys_read(res, expected_gen=g),
@@ -1932,9 +1981,12 @@ class BcmScreen(QWidget):
                 self._draft_new_gfa = self._gfa_hex.upper()
             if not self._ffb_drafts_dirty:
                 self._draft_ffb_gfa = self._gfa_hex.upper()
-        if res.get("k_ffb_hex") and not self._ffb_drafts_dirty:
-            self._draft_ffb_kffb = str(res["k_ffb_hex"]).upper()
+        if res.get("k_ffb_hex"):
+            self._k_ffb_hex = str(res["k_ffb_hex"])
+            if not self._ffb_drafts_dirty:
+                self._draft_ffb_kffb = self._k_ffb_hex.upper()
         self._sync_ffb_drafts_from_state()
+        self._record_session_report(res)
         self.refresh()
         self.changed.emit()
 
@@ -1942,7 +1994,7 @@ class BcmScreen(QWidget):
         path_str, _ = QFileDialog.getSaveFileName(
             self,
             tr("Сохранить данные 09 BCM в JSON", "Save 09 BCM data to JSON"),
-            str(Path.cwd() / f"bcm_{self.part_number.replace(' ', '_')}_keys.json"),
+            str(self.conn.out_dir / f"bcm_{self.part_number.replace(' ', '_')}_keys.json"),
             "JSON (*.json)",
         )
         if not path_str:
@@ -1953,7 +2005,9 @@ class BcmScreen(QWidget):
             "profile": self._profile.get("id"),
             "ika_hex": self._ika_hex,
             "gfa_working_hex": self._gfa_hex,
+            "k_ffb_hex": self._k_ffb_hex,
             "status": self._status,
+            "dtcs": self._dtcs,
         }
         try:
             Path(path_str).write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
@@ -2068,6 +2122,7 @@ class BcmScreen(QWidget):
             return
 
         port, iface = self.conn.port, self.conn.interface
+        out_root = self.conn.out_dir
         sw_prof = self._selected_sw_profile()
         via_gw, gw_br, gw_ch = self._via_gateway, self._gateway_bridge, self._gateway_channel
         gen = self._session_gen
@@ -2084,6 +2139,7 @@ class BcmScreen(QWidget):
                 gateway_bridge=gw_br,
                 gateway_channel=gw_ch,
                 sw_profile=sw_prof,
+                out_root=out_root,
                 reporter=rep,
             ),
             on_success=lambda res, g=gen: self._on_keys_written(res, expected_gen=g),
@@ -2101,6 +2157,7 @@ class BcmScreen(QWidget):
             self._draft_ffb_gfa = self._gfa_hex.upper()
         if isinstance(res.get("status_after"), dict):
             self._status = res["status_after"]
+        self._record_session_report(res)
         self.refresh()
         self.changed.emit()
 
@@ -2108,10 +2165,11 @@ class BcmScreen(QWidget):
         if self.runner.is_busy or not ensure_ready(self.conn, self):
             return
         cm = self._cluster_material or {}
+        gfa_fallback = "" if self._status.get("cp_active") else (cm.get("gfa_hex") or "")
         gfa_raw = (
             self.ed_ffb_gfa.text()
             if hasattr(self, "ed_ffb_gfa") and _qt_valid(self.ed_ffb_gfa)
-            else (self._draft_ffb_gfa if self._draft_ffb_gfa is not None else (self._gfa_hex or cm.get("gfa_hex") or ""))
+            else (self._draft_ffb_gfa if self._draft_ffb_gfa is not None else (self._gfa_hex or gfa_fallback))
         ).strip()
         kc_raw = (
             self.ed_ffb_kc.text()
@@ -2220,6 +2278,7 @@ class BcmScreen(QWidget):
             return
 
         port, iface = self.conn.port, self.conn.interface
+        out_root = self.conn.out_dir
         sw_prof = self._selected_sw_profile()
         via_gw, gw_br, gw_ch = self._via_gateway, self._gateway_bridge, self._gateway_channel
         gen = self._session_gen
@@ -2238,6 +2297,7 @@ class BcmScreen(QWidget):
                 gateway_bridge=gw_br,
                 gateway_channel=gw_ch,
                 sw_profile=sw_prof,
+                out_root=out_root,
                 reporter=rep,
             ),
             on_success=lambda res, g=gen: self._on_ffb_adapted(res, expected_gen=g),
@@ -2247,10 +2307,11 @@ class BcmScreen(QWidget):
         if self.runner.is_busy or not ensure_ready(self.conn, self):
             return
         cm = self._cluster_material or {}
+        gfa_fallback = "" if self._status.get("cp_active") else (cm.get("gfa_hex") or "")
         gfa_raw = (
             self.ed_ffb_gfa.text()
             if hasattr(self, "ed_ffb_gfa") and _qt_valid(self.ed_ffb_gfa)
-            else (self._draft_ffb_gfa if self._draft_ffb_gfa is not None else (self._gfa_hex or cm.get("gfa_hex") or ""))
+            else (self._draft_ffb_gfa if self._draft_ffb_gfa is not None else (self._gfa_hex or gfa_fallback))
         ).strip()
         kc_raw = (
             self.ed_ffb_kc.text()
@@ -2308,6 +2369,7 @@ class BcmScreen(QWidget):
             return
         kffb_txt = kffb_clean or ("" if kc_txt else ("00" * 16))
         port, iface = self.conn.port, self.conn.interface
+        out_root = self.conn.out_dir
         sw_prof = self._selected_sw_profile()
         via_gw, gw_br, gw_ch = self._via_gateway, self._gateway_bridge, self._gateway_channel
         gen = self._session_gen
@@ -2325,6 +2387,7 @@ class BcmScreen(QWidget):
                 gateway_bridge=gw_br,
                 gateway_channel=gw_ch,
                 sw_profile=sw_prof,
+                out_root=out_root,
                 reporter=rep,
             ),
             on_success=lambda res, g=gen: self._on_ffb_adapted(res, expected_gen=g),
@@ -2363,6 +2426,7 @@ class BcmScreen(QWidget):
         if self.runner.is_busy:
             return
         port, iface = self.conn.port, self.conn.interface
+        out_root = self.conn.out_dir
         sw_prof = self._selected_sw_profile()
         cur_ika = self._ika_hex or None
         via_gw, gw_br, gw_ch = self._via_gateway, self._gateway_bridge, self._gateway_channel
@@ -2379,6 +2443,7 @@ class BcmScreen(QWidget):
                 gateway_bridge=gw_br,
                 gateway_channel=gw_ch,
                 sw_profile=sw_prof,
+                out_root=out_root,
                 reporter=rep,
             ),
             on_success=lambda res, g=gen: self._on_ffb_adapted(res, expected_gen=g),
@@ -2391,12 +2456,19 @@ class BcmScreen(QWidget):
         if res.get("gfa_hex"):
             self._gfa_hex = str(res["gfa_hex"])
             self._draft_ffb_gfa = self._gfa_hex.upper()
+        if res.get("k_ffb_hex"):
+            self._k_ffb_hex = str(res["k_ffb_hex"])
+            self._draft_ffb_kffb = self._k_ffb_hex.upper()
         if isinstance(res.get("status_after"), dict):
             self._status = res["status_after"]
         if isinstance(res.get("cluster_material"), dict):
             self._apply_cluster_material_to_drafts(res["cluster_material"])
         else:
+            adapted_kffb = str(res.get("k_ffb_hex") or "").strip().upper()
             self._sync_ffb_drafts_from_state()
+            if adapted_kffb:
+                self._draft_ffb_kffb = adapted_kffb
+        self._record_session_report(res)
         self.refresh()
         self.changed.emit()
 

@@ -7,7 +7,9 @@ import contextlib
 from datetime import datetime, timezone
 import hashlib
 import json
+import os
 from pathlib import Path
+import re
 import time
 from typing import Any
 
@@ -57,6 +59,7 @@ from contitool.core.bcm import (
 )
 from contitool.i18n import tr
 from contitool.progress import NULL_REPORTER, OperationReporter
+from contitool.storage import new_session, unit_name
 
 # Exact RX IDs from 09 BCM on Komfort CAN (ch0) -> J533 bridge hardware GAFL filter
 BCM_BRIDGE_RX_FILTER: tuple[tuple[int, bool], ...] = (
@@ -132,6 +135,290 @@ def _mask_key_hex(val: str | bytes | bytearray | memoryview) -> str:
     if len(h) <= 8:
         return "****"
     return f"{h[:4]}...{h[-4:]}"
+
+
+_WIN32_RESERVED_NAMES = frozenset({
+    "CON", "PRN", "AUX", "NUL",
+    *(f"COM{i}" for i in range(1, 10)),
+    *(f"LPT{i}" for i in range(1, 10)),
+})
+
+
+def _atomic_write_text(path: Path, text: str) -> None:
+    """Write UTF-8 text atomically via a sibling temp file + `os.replace()`."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.{time.time_ns()}.tmp")
+    try:
+        tmp.write_text(text, encoding="utf-8")
+        os.replace(tmp, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            tmp.unlink()
+        raise
+
+
+def _guard_safe_folder_name(name: str, *, fallback: str = "bcm_unknown") -> str:
+    cleaned = re.sub(r"[^A-Za-z0-9._\-]+", "-", (name or "").strip()).strip("-.")
+    if not cleaned or ".." in cleaned:
+        cleaned = fallback
+    stem = cleaned.split(".", 1)[0].upper()
+    if stem in _WIN32_RESERVED_NAMES:
+        cleaned = f"bcm_{cleaned}"
+    return cleaned
+
+
+def bcm_unit_folder_name(passport: dict[str, Any] | None, profile: dict[str, Any] | None = None) -> str:
+    """Build `<SW_PN>_<FAZIT>` unit folder name under `contitool_runs/` matching MRR/gateway storage layout."""
+    pp = passport or {}
+    pn = str(pp.get("part_number") or pp.get("hw_part_number") or "").strip()
+    fazit = str(pp.get("fazit") or "").strip()
+    unit = unit_name(pn, fazit)
+    if unit != "unknown":
+        return _guard_safe_folder_name(unit)
+    if pn:
+        fallback = unit_name(pn, "BCM")
+        if fallback != "unknown":
+            return _guard_safe_folder_name(fallback)
+    raw_prof_id = str((profile or {}).get("id") or "unknown").strip()
+    prof_id = re.sub(r"[^A-Za-z0-9._\-]+", "-", raw_prof_id).strip("-.")
+    if not prof_id or ".." in prof_id:
+        prof_id = "unknown"
+    return _guard_safe_folder_name(f"bcm_{prof_id}")
+
+
+def _nonempty_path(val: Path | str | None) -> Path | None:
+    if val is None:
+        return None
+    if isinstance(val, str):
+        s = val.strip()
+        return Path(s) if s else None
+    if str(val).strip() in ("", "."):
+        return None if str(val).strip() == "" else val
+    return val
+
+
+def _resolve_bcm_session_dir(
+    passport: dict[str, Any] | None,
+    profile: dict[str, Any] | None,
+    kind: str,
+    *,
+    session_dir: Path | str | None = None,
+    output_dir: Path | str | None = None,
+    out_root: Path | str | None = None,
+    dumps: bool = True,
+    reporter: OperationReporter = NULL_REPORTER,
+) -> Path | None:
+    s_path = _nonempty_path(session_dir)
+    if s_path is not None:
+        return s_path
+    o_path = _nonempty_path(output_dir)
+    if o_path is not None:
+        return o_path
+    r_path = _nonempty_path(out_root)
+    if r_path is not None:
+        try:
+            return new_session(r_path, bcm_unit_folder_name(passport, profile), kind, dumps=dumps)
+        except OSError as exc:
+            reporter.warning(
+                tr(
+                    f"Не удалось создать папку сессии 09 BCM ({exc}) — продолжение без автосохранения отчёта.",
+                    f"Could not create 09 BCM session folder ({exc}) — continuing without report auto-save.",
+                )
+            )
+            return None
+    return None
+
+
+def format_bcm_report_text(result: dict[str, Any]) -> str:
+    """Format a complete plain-text 09 BCM readout/operation log containing full unmasked IKA, GFA, K_ffb, and FFB KeyIDs."""
+    passport = result.get("passport") if isinstance(result.get("passport"), dict) else {}
+    profile = result.get("profile") if isinstance(result.get("profile"), dict) else {}
+    status = result.get("status") if isinstance(result.get("status"), dict) else {}
+    if not status and isinstance(result.get("status_after"), dict):
+        status = result["status_after"]
+    dtcs = result.get("dtcs") if isinstance(result.get("dtcs"), list) else []
+
+    def _uhex(val: Any) -> str:
+        s = str(val or "").strip().upper()
+        return s if s else "-"
+
+    ika_hex = _uhex(result.get("ika_hex") or result.get("active_ika_hex"))
+    gfa_hex = _uhex(result.get("gfa_working_hex") or result.get("new_gfa_hex") or result.get("gfa_hex"))
+    gfa_raw_hex = _uhex(result.get("gfa_raw_hex"))
+    k_ffb_hex = _uhex(result.get("k_ffb_hex"))
+
+    ts = str(result.get("timestamp_utc") or datetime.now(timezone.utc).isoformat())
+    op = str(result.get("operation") or "status")
+    via_gw = bool(result.get("via_gateway", False))
+    bridged = bool(result.get("gateway_bridged", False))
+    conn_desc = "J533 RAM-Bridge" if bridged else ("Via J533 Gateway (UDS)" if via_gw else "Direct Komfort CAN")
+    prof_id = str(profile.get("id") or "-")
+    prof_label = str(profile.get("label") or "")
+
+    lines: list[str] = [
+        "============================================================",
+        "ContiTool — 09 BCM (J519) Readout Report",
+        "============================================================",
+        f"Timestamp (UTC) : {ts}",
+        f"Operation       : {op}",
+        f"Connection      : {conn_desc}",
+        f"Profile         : {prof_id}" + (f" ({prof_label})" if prof_label else ""),
+        "",
+        "[Passport]",
+        f"Part Number (F187) : {passport.get('part_number') or '-'}",
+        f"SW Version  (F189) : {passport.get('sw_version') or '-'}",
+        f"HW Number   (F191) : {passport.get('hw_part_number') or '-'}",
+        f"HW Version  (F1A3) : {passport.get('hw_version') or '-'}",
+        f"FAZIT       (F17C) : {passport.get('fazit') or '-'}",
+        f"System Name (F197) : {passport.get('system_name') or '-'}",
+        f"ASAM / ODX  (F19E) : {passport.get('asam_odx') or '-'}",
+        f"VIN         (F190) : {passport.get('vin') or '-'}",
+        f"Coding      (0600) : {passport.get('coding_hex') or '-'}",
+        "",
+        "[Keys — Full Unmasked]",
+        f"IKA  (DID 0x00BE)       : {ika_hex}",
+        f"GFA  (DID 0x00BD)       : {gfa_hex}",
+    ]
+    if gfa_raw_hex != "-":
+        lines.append(f"GFA  (raw SRAM)         : {gfa_raw_hex}")
+    lines.append(f"K_ffb (NvM 0x02, 16 B)  : {k_ffb_hex}")
+    if result.get("error"):
+        lines.append(f"Error                   : {result['error']}")
+
+    lines.extend(["", "[Component Protection & RF Status]"])
+    if status:
+        cp_cnt = status.get("cp_mismatch_counter")
+        cp_active = status.get("cp_active_fault") if "cp_active_fault" in status else status.get("cp_active")
+        if cp_cnt is None and cp_active is False:
+            cp_str = "-"
+        elif cp_active is True:
+            cp_str = "ACTIVE (SAFE CP)"
+        elif cp_active is False:
+            cp_str = "OK (inactive)"
+        else:
+            cp_str = "-"
+        virgin = status.get("ika_virgin")
+        freq_lbl = status.get("freq_label") or "-"
+        freq_code = status.get("freq_code")
+        rf_raw = status.get("rf_0a65_hex") or "-"
+        ffb_cnt = status.get("ffb_learned_count")
+        ffb_1983 = status.get("ffb_1983_hex") or "-"
+        lines.append(f"CP Status       : {cp_str}" + (f" (0x03DE={cp_cnt})" if cp_cnt is not None else ""))
+        if virgin is not None:
+            cp_0440 = str(status.get("cp_0440_hex") or "").strip().upper()
+            suffix_0440 = f" (0x0440={cp_0440})" if cp_0440 else ""
+            lines.append(f"IKA Virgin      : {'YES' if virgin else 'NO'}{suffix_0440}")
+        lines.append(
+            f"RF Frequency    : {freq_lbl}"
+            + (f" (code=0x{int(freq_code):02X}, DID 0x0A65={rf_raw})" if freq_code is not None else f" (DID 0x0A65={rf_raw})")
+        )
+        lines.append(
+            f"FFB Learned     : {ffb_cnt if ffb_cnt is not None else '-'} (DID 0x1983={ffb_1983})"
+        )
+    else:
+        lines.append("Status          : -")
+
+    lines.extend(["", "[FFB Remote Key Slots (KeyID / Counter / Sync)]"])
+    slots = [s for s in (status.get("ffb_slots") or []) if isinstance(s, dict)]
+    populated_slots = [s for s in slots if s.get("populated")]
+    if populated_slots:
+        for s in populated_slots:
+            slot_no = s.get("slot", "?")
+            disp_id = str(s.get("display_id") or s.get("serial_be_hex") or "-").upper()
+            le_hex = str(s.get("serial_le_hex") or "").strip().upper()
+            if not le_hex:
+                be_hex = str(s.get("serial_be_hex") or "").strip()
+                if len(be_hex) == 8:
+                    with contextlib.suppress(ValueError):
+                        le_hex = bytes.fromhex(be_hex)[::-1].hex().upper()
+            cnt_val = s.get("rolling_counter", 0)
+            sync_code = s.get("sync_code")
+            if sync_code is not None:
+                sync_raw = f"0x{int(sync_code):02X}"
+            else:
+                sync_fallback = s.get("sync_raw") if s.get("sync_raw") is not None else s.get("sync_hex")
+                sync_raw = str(sync_fallback).upper() if sync_fallback not in (None, "") else "-"
+            flags: list[str] = []
+            if s.get("desynced"):
+                flags.append("desynced")
+            if s.get("mask_learned") or s.get("learned"):
+                flags.append("learned")
+            if s.get("mask_synced") or s.get("synced"):
+                flags.append("synced")
+            flag_str = ",".join(flags) if flags else "populated"
+            le_part = f" (LE={le_hex})" if le_hex else ""
+            lines.append(f"Slot #{slot_no}: KeyID={disp_id}{le_part}  Counter={cnt_val}  Sync={sync_raw}  Status={flag_str}")
+    elif not slots and status and (status.get("ffb_learned_count") or 0) > 0:
+        lines.append("(NvM slots not polled)")
+    else:
+        lines.append("(no learned FFB key slots)")
+
+    if dtcs:
+        lines.extend(["", f"[DTCs ({len(dtcs)})]"])
+        for d in dtcs:
+            if not isinstance(d, dict):
+                continue
+            tag = "ACTIVE" if d.get("active") else "STORED"
+            lines.append(
+                f"[{tag}] {d.get('display') or d.get('code')} ({d.get('code')}, {d.get('status')}) — {d.get('description') or ''}"
+            )
+    lines.append("")
+    return "\n".join(lines)
+
+
+def save_bcm_session_report(
+    result: dict[str, Any],
+    session_dir: Path,
+    *,
+    reporter: OperationReporter = NULL_REPORTER,
+) -> dict[str, str]:
+    """Atomically write full unmasked `bcm_report.txt` and `bcm_report.json` into `session_dir` and attach paths to `result`."""
+    s_dir = Path(session_dir)
+    s_dir.mkdir(parents=True, exist_ok=True)
+    ts = str(result.get("timestamp_utc") or datetime.now(timezone.utc).isoformat())
+    txt_path = s_dir / "bcm_report.txt"
+    json_path = s_dir / "bcm_report.json"
+    snapshot = dict(result)
+    snapshot["timestamp_utc"] = ts
+    snapshot["session_dir"] = str(s_dir)
+    snapshot["report_txt_path"] = str(txt_path)
+    snapshot["report_json_path"] = str(json_path)
+    _atomic_write_text(txt_path, format_bcm_report_text(snapshot))
+    _atomic_write_text(json_path, json.dumps(snapshot, ensure_ascii=False, indent=2) + "\n")
+    result["timestamp_utc"] = ts
+    result["session_dir"] = str(s_dir)
+    result["report_txt_path"] = str(txt_path)
+    result["report_json_path"] = str(json_path)
+    reporter.info(
+        tr(
+            f"Отчёт 09 BCM сохранён: {txt_path}",
+            f"09 BCM report saved: {txt_path}",
+        )
+    )
+    return {
+        "session_dir": str(s_dir),
+        "report_txt_path": str(txt_path),
+        "report_json_path": str(json_path),
+    }
+
+
+def _try_save_bcm_session_report(
+    result: dict[str, Any],
+    session_dir: Path | None,
+    *,
+    reporter: OperationReporter = NULL_REPORTER,
+) -> None:
+    if session_dir is None:
+        return
+    try:
+        save_bcm_session_report(result, session_dir, reporter=reporter)
+    except OSError as exc:
+        reporter.warning(
+            tr(
+                f"Не удалось сохранить отчёт 09 BCM на диск ({exc}).",
+                f"Could not save 09 BCM report to disk ({exc}).",
+            )
+        )
 
 
 class BcmCanLink(J533CanLink):
@@ -1147,25 +1434,97 @@ def _read_bcm_job3_target_in_session(
             )
         )
 
-    if not link.via_gateway:
-        link.send_komfort_wake_burst()
-    link.drain_rx(quick=True)
-    link.send_isotp_channel(
-        BCM_WFS_TX_ID,
-        BCM_WFS_RX_ID,
-        stage2,
-        wait_desc_addr=desc_addr,
-        expected_desc_val=buf_addr,
-        st_min_floor=0.008,
-        timeout=2.5,
-    )
-    if not _is_in_memory_bus(link):
-        time.sleep(0.05)
+    queue_base_addr = int(profile["queue_base_addr"])
+    q0_off = queue_base_addr - buf_addr
+    expected_q0 = stage2[q0_off : q0_off + 8]
+    q0_actual = b""
+    st2_actual = b""
+    stage2_verified = False
+    for attempt in range(2):
+        try:
+            if not link.via_gateway:
+                link.send_komfort_wake_burst()
+            link.drain_rx(quick=True)
+            link.send_isotp_channel(
+                BCM_WFS_TX_ID,
+                BCM_WFS_RX_ID,
+                stage2,
+                wait_desc_addr=desc_addr,
+                expected_desc_val=buf_addr,
+                st_min_floor=0.008,
+                timeout=2.5,
+            )
+        except TimeoutError:
+            if attempt == 0:
+                if not link.via_gateway:
+                    link.send_komfort_wake_burst()
+                if not _is_in_memory_bus(link):
+                    time.sleep(0.25)
+                link.drain_rx(quick=True)
+                continue
+            raise
+
+        if not _is_in_memory_bus(link):
+            time.sleep(0.15)
+        if not link.via_gateway:
+            link.send_komfort_wake_burst()
+        try:
+            q0_actual = link.xcp_read_memory(queue_base_addr, 8, timeout=1.2)
+            st2_actual = link.xcp_read_memory(job3_state_addr, 1, timeout=1.2)
+        except (*TRANSPORT_ERRORS, RuntimeError):
+            q0_actual = b""
+            st2_actual = b""
+            if not link.via_gateway:
+                link.send_komfort_wake_burst()
+            with contextlib.suppress(Exception):
+                link.xcp_connect(profile=profile, timeout=1.2)
+                q0_actual = link.xcp_read_memory(queue_base_addr, 8, timeout=1.2)
+                st2_actual = link.xcp_read_memory(job3_state_addr, 1, timeout=1.2)
+
+        if q0_actual == expected_q0 and len(st2_actual) >= 1 and st2_actual[0] == 3:
+            stage2_verified = True
+            break
+        if attempt == 0:
+            if not link.via_gateway:
+                link.send_komfort_wake_burst()
+            if not _is_in_memory_bus(link):
+                time.sleep(0.25)
+            link.drain_rx(quick=True)
+
+    if not stage2_verified:
+        raise RuntimeError(
+            tr(
+                f"Стадия 2 не записала дескриптор Crypto Job 3 в queue0 @ 0x{queue_base_addr:08X} "
+                f"(получено: {q0_actual.hex() or '—'}, ожидалось: {expected_q0.hex()}, "
+                f"состояние @ 0x{job3_state_addr:08X}: {st2_actual.hex() or '—'})",
+                f"Stage 2 did not load Crypto Job 3 descriptor into queue0 @ 0x{queue_base_addr:08X} "
+                f"(got: {q0_actual.hex() or '—'}, expected: {expected_q0.hex()}, "
+                f"state @ 0x{job3_state_addr:08X}: {st2_actual.hex() or '—'})",
+            )
+        )
+
     pdu_trigger = trigger_80_01_pdu if trigger_80_01_pdu is not None else (b"\x80\x01" + bytes(16))
     wfs_resp_hex = ""
-    with contextlib.suppress(Exception):
-        wfs_resp = link.request_wfs(pdu_trigger, expected_first_byte=0xC0, timeout=3.5)
-        wfs_resp_hex = wfs_resp.hex()
+    wfs_err = ""
+    for wfs_attempt in range(2):
+        try:
+            wfs_resp = link.request_wfs(pdu_trigger, expected_first_byte=0xC0, timeout=3.5)
+            wfs_resp_hex = wfs_resp.hex()
+            wfs_err = ""
+            break
+        except TRANSPORT_ERRORS as exc:
+            wfs_err = f"{type(exc).__name__}: {exc}"
+            if wfs_attempt == 0:
+                if not link.via_gateway:
+                    link.send_komfort_wake_burst()
+                if not _is_in_memory_bus(link):
+                    time.sleep(0.15)
+                link.drain_rx(quick=True)
+                continue
+            break
+        except Exception as exc:
+            wfs_err = f"{type(exc).__name__}: {exc}"
+            break
     if not link.via_gateway:
         link.send_komfort_wake_burst()
 
@@ -1194,10 +1553,26 @@ def _read_bcm_job3_target_in_session(
         or final_state[1:17] == bytes(16)
         or (armed_state[1:17] != bytes(16) and final_state[1:17] == armed_state[1:17])
     ):
+        diag_q0 = ""
+        diag_cur = ""
+        diag_sel = ""
+        with contextlib.suppress(Exception):
+            diag_q0 = link.xcp_read_memory(queue_base_addr, 8, timeout=0.8).hex()
+            diag_cur = link.xcp_read_memory(int(profile["current_queue_addr"]), 2, timeout=0.8).hex()
+            diag_sel = link.xcp_read_memory(int(profile["selected_queue_addr"]), 1, timeout=0.8).hex()
+        diag_parts = [
+            f"queue0={diag_q0 or '—'}",
+            f"cur={diag_cur or '—'}",
+            f"sel={diag_sel or '—'}",
+            f"wfs_resp={wfs_resp_hex or '—'}",
+        ]
+        if wfs_err:
+            diag_parts.append(f"wfs_err={wfs_err}")
+        diag_summary = ", ".join(diag_parts)
         raise RuntimeError(
             tr(
-                f"Планировщик Crypto Job 3 не завершился (состояние @ 0x{job3_state_addr:08X}: {final_state.hex()})",
-                f"Crypto Job 3 scheduler did not complete (state @ 0x{job3_state_addr:08X}: {final_state.hex()})",
+                f"Планировщик Crypto Job 3 не завершился (состояние @ 0x{job3_state_addr:08X}: {final_state.hex()}; {diag_summary})",
+                f"Crypto Job 3 scheduler did not complete (state @ 0x{job3_state_addr:08X}: {final_state.hex()}; {diag_summary})",
             )
         )
 
@@ -1266,17 +1641,23 @@ def _persist_ffb_backup(
         )
     )
     if output_dir is not None:
-        with contextlib.suppress(OSError):
-            output_dir.mkdir(parents=True, exist_ok=True)
+        try:
             bkp_payload = {
                 "timestamp_utc": datetime.now(timezone.utc).isoformat(),
                 "k_ffb_hex": k_ffb.hex(),
                 "freq_code": int(backup.get("freq_code", 0x03)) & 0xFF,
                 "populated_slots": slots,
             }
-            (output_dir / "bcm_ffb_backup.json").write_text(
+            _atomic_write_text(
+                output_dir / "bcm_ffb_backup.json",
                 json.dumps(bkp_payload, ensure_ascii=False, indent=2) + "\n",
-                encoding="utf-8",
+            )
+        except OSError as exc:
+            reporter.warning(
+                tr(
+                    f"Не удалось сохранить резервную копию FFB на диск перед WFS 80 01 ({exc}).",
+                    f"Could not save pre-wipe FFB backup to disk before WFS 80 01 ({exc}).",
+                )
             )
 
 
@@ -1399,6 +1780,8 @@ def can_bcm_read_all(
     gateway_channel: int = 0,
     sw_profile: str | None = None,
     include_keys: bool = False,
+    session_dir: Path | None = None,
+    out_root: Path | None = None,
     log_path: Path | None = None,
     reporter: OperationReporter = NULL_REPORTER,
 ) -> dict[str, Any]:
@@ -1477,6 +1860,16 @@ def can_bcm_read_all(
             dtc_warning = str(exc)
             reporter.warning(tr(f"Чтение DTC не удалось: {exc}", f"DTC read failed: {exc}"))
 
+        eff_session_dir = _resolve_bcm_session_dir(
+            passport,
+            profile,
+            "bcm_read",
+            session_dir=session_dir,
+            out_root=out_root,
+            dumps=True,
+            reporter=reporter,
+        )
+
         ika_hex = ""
         gfa_working_hex = ""
         k_ffb_hex = ""
@@ -1489,7 +1882,13 @@ def can_bcm_read_all(
             )
             try:
                 _require_verified_bcm_profile(passport, profile, sw_profile=sw_profile)
-                key_info = _read_bcm_keys_in_session(link, profile, pre_status=status, reporter=reporter)
+                key_info = _read_bcm_keys_in_session(
+                    link,
+                    profile,
+                    pre_status=status,
+                    output_dir=eff_session_dir,
+                    reporter=reporter,
+                )
                 ika_hex = key_info["ika_hex"]
                 gfa_working_hex = key_info["gfa_working_hex"]
                 k_ffb_hex = key_info.get("k_ffb_hex", "")
@@ -1502,10 +1901,11 @@ def can_bcm_read_all(
                     )
                 )
 
-        return {
+        result: dict[str, Any] = {
             "ecu_kind": "bcm",
             "operation": "read_all",
             "flash_writes": False,
+            "timestamp_utc": datetime.now(timezone.utc).isoformat(),
             "via_gateway": bool(via_gateway),
             "gateway_bridged": bool(bridged),
             "profile": profile,
@@ -1520,6 +1920,8 @@ def can_bcm_read_all(
             "keys_warning": keys_warning,
             "dtc_warning": dtc_warning,
         }
+        _try_save_bcm_session_report(result, eff_session_dir, reporter=reporter)
+        return result
 
 
 def _read_bcm_gfa_in_session(
@@ -1528,6 +1930,7 @@ def _read_bcm_gfa_in_session(
     *,
     pre_status: dict[str, Any] | None = None,
     preserve_ffb: bool = True,
+    output_dir: Path | None = None,
     reporter: OperationReporter = NULL_REPORTER,
 ) -> dict[str, str]:
     """Read BCM working `GFA` keyless via WFS Ch 3 + XCP `SHORT_UPLOAD`, preserving `K_ffb` and learned FFB keys."""
@@ -1537,7 +1940,7 @@ def _read_bcm_gfa_in_session(
         else {"k_ffb": b"", "freq_code": 0x03, "populated_slots": []}
     )
     if preserve_ffb:
-        _persist_ffb_backup(ffb_backup, reporter=reporter)
+        _persist_ffb_backup(ffb_backup, output_dir=output_dir, reporter=reporter)
         _require_ffb_slots_backed_up(ffb_backup)
     k_ffb_hex = ffb_backup["k_ffb"].hex() if len(ffb_backup.get("k_ffb") or b"") == 16 else ""
 
@@ -1553,7 +1956,7 @@ def _read_bcm_gfa_in_session(
         )
         ffb_backup["k_ffb"] = kffb_pass["plaintext_bytes"]
         k_ffb_hex = kffb_pass["plaintext_hex"]
-        _persist_ffb_backup(ffb_backup, reporter=reporter)
+        _persist_ffb_backup(ffb_backup, output_dir=output_dir, reporter=reporter)
         gfa_working = kffb_pass["gfa_working"]
         if not _hard_reset_and_wait_bcm(link, profile=profile):
             reporter.warning(
@@ -1641,6 +2044,8 @@ def can_bcm_status(
     gateway_channel: int = 0,
     sw_profile: str | None = None,
     include_nvm_slots: bool = True,
+    session_dir: Path | None = None,
+    out_root: Path | None = None,
     log_path: Path | None = None,
     reporter: OperationReporter = NULL_REPORTER,
 ) -> dict[str, Any]:
@@ -1686,8 +2091,10 @@ def can_bcm_status(
             ),
         )
         status = _read_bcm_status_in_session(link, include_nvm_slots=include_nvm_slots, profile=profile)
-        return {
+        result: dict[str, Any] = {
             "ecu_kind": "bcm",
+            "operation": "status",
+            "timestamp_utc": datetime.now(timezone.utc).isoformat(),
             "via_gateway": bool(via_gateway),
             "gateway_bridged": bool(bridged),
             "profile": profile,
@@ -1696,6 +2103,17 @@ def can_bcm_status(
             "passport": passport,
             "status": status,
         }
+        eff_session_dir = _resolve_bcm_session_dir(
+            passport,
+            profile,
+            "bcm_status",
+            session_dir=session_dir,
+            out_root=out_root,
+            dumps=True,
+            reporter=reporter,
+        )
+        _try_save_bcm_session_report(result, eff_session_dir, reporter=reporter)
+        return result
 
 
 def _precheck_bcm_profile_before_bridge(
@@ -1809,6 +2227,9 @@ def can_bcm_read_gfa(
     gateway_bridge: bool = False,
     gateway_channel: int = 0,
     sw_profile: str | None = None,
+    session_dir: Path | None = None,
+    output_dir: Path | None = None,
+    out_root: Path | None = None,
     log_path: Path | None = None,
     reporter: OperationReporter = NULL_REPORTER,
 ) -> dict[str, Any]:
@@ -1847,6 +2268,16 @@ def can_bcm_read_gfa(
         _require_verified_bcm_profile(passport, profile, sw_profile=sw_profile)
         if bridged and pre_passport:
             _verify_bcm_reachable_on_bridge(link, gateway_channel)
+        eff_session_dir = _resolve_bcm_session_dir(
+            passport,
+            profile,
+            "bcm_gfa",
+            session_dir=session_dir,
+            output_dir=output_dir,
+            out_root=out_root,
+            dumps=True,
+            reporter=reporter,
+        )
         reporter.step(
             2,
             2,
@@ -1855,12 +2286,13 @@ def can_bcm_read_gfa(
                 "Reading GFA group key (WFS Job 5 + XCP SHORT_UPLOAD)",
             ),
         )
-        gfa_info = _read_bcm_gfa_in_session(link, profile, reporter=reporter)
+        gfa_info = _read_bcm_gfa_in_session(link, profile, output_dir=eff_session_dir, reporter=reporter)
         status = _read_bcm_status_in_session(link, include_nvm_slots=True, profile=profile)
-        return {
+        result: dict[str, Any] = {
             "ecu_kind": "bcm",
             "operation": "read_gfa",
             "flash_writes": False,
+            "timestamp_utc": datetime.now(timezone.utc).isoformat(),
             "via_gateway": bool(via_gateway),
             "gateway_bridged": bool(bridged),
             "profile": profile,
@@ -1868,6 +2300,8 @@ def can_bcm_read_gfa(
             "status": status,
             **gfa_info,
         }
+        _try_save_bcm_session_report(result, eff_session_dir, reporter=reporter)
+        return result
 
 
 def can_bcm_read_keys(
@@ -1879,7 +2313,9 @@ def can_bcm_read_keys(
     gateway_bridge: bool = False,
     gateway_channel: int = 0,
     sw_profile: str | None = None,
+    session_dir: Path | None = None,
     output_dir: Path | None = None,
+    out_root: Path | None = None,
     log_path: Path | None = None,
     reporter: OperationReporter = NULL_REPORTER,
 ) -> dict[str, Any]:
@@ -1919,6 +2355,17 @@ def can_bcm_read_keys(
         if bridged and pre_passport:
             _verify_bcm_reachable_on_bridge(link, gateway_channel)
 
+        eff_session_dir = _resolve_bcm_session_dir(
+            passport,
+            profile,
+            "bcm_keys",
+            session_dir=session_dir,
+            output_dir=output_dir,
+            out_root=out_root,
+            dumps=True,
+            reporter=reporter,
+        )
+
         reporter.step(
             2,
             2,
@@ -1927,7 +2374,7 @@ def can_bcm_read_keys(
                 "Reading IKA + GFA (WFS Ch 3 + XCP) and restoring SRAM",
             ),
         )
-        key_info = _read_bcm_keys_in_session(link, profile, output_dir=output_dir, reporter=reporter)
+        key_info = _read_bcm_keys_in_session(link, profile, output_dir=eff_session_dir, reporter=reporter)
         status = _read_bcm_status_in_session(link, include_nvm_slots=True, profile=profile)
 
         result: dict[str, Any] = {
@@ -1942,11 +2389,21 @@ def can_bcm_read_keys(
             "status": status,
             **key_info,
         }
-        if output_dir is not None:
-            output_dir.mkdir(parents=True, exist_ok=True)
-            out_file = output_dir / "bcm_keys.json"
-            out_file.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-            result["output_path"] = str(out_file)
+        if eff_session_dir is not None:
+            _try_save_bcm_session_report(result, eff_session_dir, reporter=reporter)
+            try:
+                out_file = eff_session_dir / "bcm_keys.json"
+                keys_snapshot = dict(result)
+                keys_snapshot["output_path"] = str(out_file)
+                _atomic_write_text(out_file, json.dumps(keys_snapshot, ensure_ascii=False, indent=2) + "\n")
+                result["output_path"] = str(out_file)
+            except OSError as exc:
+                reporter.warning(
+                    tr(
+                        f"Ключи 09 BCM считаны, но не удалось записать bcm_keys.json ({exc}).",
+                        f"09 BCM keys read, but could not write bcm_keys.json ({exc}).",
+                    )
+                )
         return result
 
 
@@ -1964,6 +2421,8 @@ def can_bcm_write_keys(
     gateway_bridge: bool = False,
     gateway_channel: int = 0,
     sw_profile: str | None = None,
+    session_dir: Path | None = None,
+    out_root: Path | None = None,
     log_path: Path | None = None,
     reporter: OperationReporter = NULL_REPORTER,
 ) -> dict[str, Any]:
@@ -2056,12 +2515,39 @@ def can_bcm_write_keys(
                     raise RuntimeError(f"Unexpected 2E 00BD response: {resp_bd.hex()}")
             except Exception as exc:
                 if ika_written:
+                    profile_partial = bcm_detect_profile(passport, sw_profile=sw_profile)
+                    partial_res: dict[str, Any] = {
+                        "ecu_kind": "bcm",
+                        "operation": "write_keys_partial",
+                        "timestamp_utc": datetime.now(timezone.utc).isoformat(),
+                        "via_gateway": bool(via_gateway),
+                        "gateway_bridged": bool(bridged),
+                        "profile": profile_partial,
+                        "passport": passport,
+                        "ika_written": True,
+                        "gfa_written": False,
+                        "active_ika_hex": active_ika.hex(),
+                        "new_gfa_hex": new_gfa_bytes.hex() if new_gfa_bytes else "",
+                        "challenge_ika_hex": challenge_ika_hex,
+                        "challenge_gfa_hex": challenge_gfa_hex,
+                        "error": str(exc),
+                    }
+                    partial_dir = _resolve_bcm_session_dir(
+                        passport,
+                        profile_partial,
+                        "bcm_write_keys_partial",
+                        session_dir=session_dir,
+                        out_root=out_root,
+                        dumps=False,
+                        reporter=reporter,
+                    )
+                    _try_save_bcm_session_report(partial_res, partial_dir, reporter=reporter)
                     raise RuntimeError(
                         tr(
-                            f"ВНИМАНИЕ: новый IKA ({active_ika.hex().upper()}) УЖЕ записан в 09 BCM (2E 00BE), "
+                            f"ВНИМАНИЕ: новый IKA={active_ika.hex().upper()} УЖЕ записан в 09 BCM (2E 00BE), "
                             f"но запись GFA (2E 00BD) завершилась ошибкой: {exc}. "
                             f"Сохраните этот новый IKA и используйте его как текущий при повторной записи GFA!",
-                            f"WARNING: new IKA ({active_ika.hex().upper()}) was ALREADY written to 09 BCM (2E 00BE), "
+                            f"WARNING: new IKA={active_ika.hex().upper()} was ALREADY written to 09 BCM (2E 00BE), "
                             f"but GFA write (2E 00BD) failed: {exc}. "
                             f"Keep this new IKA and use it as Current IKA when retrying the GFA write!",
                         )
@@ -2080,11 +2566,14 @@ def can_bcm_write_keys(
             reset_ok = _hard_reset_and_wait_bcm(link)
 
         status_after = _read_bcm_status_in_session(link, include_nvm_slots=False)
-        return {
+        profile_w = bcm_detect_profile(passport, sw_profile=sw_profile)
+        result_w: dict[str, Any] = {
             "ecu_kind": "bcm",
             "operation": "write_keys",
+            "timestamp_utc": datetime.now(timezone.utc).isoformat(),
             "via_gateway": bool(via_gateway),
             "gateway_bridged": bool(bridged),
+            "profile": profile_w,
             "passport": passport,
             "ika_written": ika_written,
             "gfa_written": gfa_written,
@@ -2095,6 +2584,17 @@ def can_bcm_write_keys(
             "hard_reset_sent": reset_ok,
             "status_after": status_after,
         }
+        eff_session_dir = _resolve_bcm_session_dir(
+            passport,
+            profile_w,
+            "bcm_write_keys",
+            session_dir=session_dir,
+            out_root=out_root,
+            dumps=False,
+            reporter=reporter,
+        )
+        _try_save_bcm_session_report(result_w, eff_session_dir, reporter=reporter)
+        return result_w
 
 
 def can_bcm_adapt_ffb(
@@ -2114,6 +2614,8 @@ def can_bcm_adapt_ffb(
     gateway_bridge: bool = False,
     gateway_channel: int = 0,
     sw_profile: str | None = None,
+    session_dir: Path | None = None,
+    out_root: Path | None = None,
     log_path: Path | None = None,
     reporter: OperationReporter = NULL_REPORTER,
 ) -> dict[str, Any]:
@@ -2257,6 +2759,80 @@ def can_bcm_adapt_ffb(
         pdu_80_01 = bcm_build_wfs_80_01(gfa_bytes, k_ffb_bytes)
         pdu_80_02 = bcm_build_wfs_80_02(norm_entries)
 
+        def _err_wfs_80_02_nrc35(extra_detail: str = "") -> RuntimeError:
+            suffix = f" ({extra_detail})" if extra_detail else ""
+            return RuntimeError(
+                tr(
+                    f"09 BCM отклонил записи радиоключей 80 02 с кодом 7F 80 02 35 (NRC 0x35 invalidKey — ошибка CRC-32 при расшифровке на стороне BCM){suffix}. "
+                    "Это означает, что ключ GFA, которым был зашифрован шаг 80 01, не совпадает с фактическим ключом GFA внутри 09 BCM "
+                    "(частая причина — донорский BCM или панель приборов 17, либо активная защита компонентов). "
+                    "Очистите поле GFA для авточтения реального GFA из 09 BCM по XCP, либо предварительно синхронизируйте GFA блока 09 BCM с панелью 17 (2E 00BD).",
+                    f"09 BCM rejected 80 02 FFB key records with 7F 80 02 35 (NRC 0x35 invalidKey — CRC-32 decryption mismatch inside BCM){suffix}. "
+                    "This means the GFA key used to encrypt step 80 01 does not match the actual GFA currently stored inside 09 BCM "
+                    "(common with a donor BCM or cluster 17, or active Component Protection). "
+                    "Clear the GFA field to auto-read 09 BCM's actual GFA via XCP, or synchronize 09 BCM GFA to cluster 17 first (2E 00BD).",
+                )
+            )
+
+        def _run_wfs_80_01_02(cur_pdu_80_01: bytes) -> tuple[bytes, bytes, int, list[tuple[int, bytes]], bytes]:
+            nonlocal norm_entries, eff_freq, pdu_80_02
+            r_80_01 = link.request_wfs(cur_pdu_80_01, expected_first_byte=0xC0, timeout=3.0)
+            if r_80_01[:2] != b"\xc0\x01":
+                raise RuntimeError(
+                    tr(
+                        f"BCM отклонил команду 80 01: получен ответ {r_80_01.hex().upper()} (ожидался C0 01)",
+                        f"BCM rejected 80 01: received {r_80_01.hex().upper()} (expected C0 01)",
+                    )
+                )
+
+            reporter.step(
+                3,
+                4,
+                tr(
+                    f"Шаг 2 WFS Ch 3 (0x17F8140E): передача списка радиоключей 80 02 ({len(norm_entries)} шт., {BCM_FREQUENCIES.get(eff_freq, hex(eff_freq))})",
+                    f"WFS Ch 3 Step 2 (0x17F8140E): sending FFB key records 80 02 ({len(norm_entries)} key(s), {BCM_FREQUENCIES.get(eff_freq, hex(eff_freq))})",
+                ),
+            )
+            try:
+                r_80_02 = link.request_wfs(pdu_80_02, expected_first_byte=0xC0, timeout=3.5)
+            except UdsNegativeResponse as exc_22:
+                if exc_22.nrc != 0x22 or not parsed_key_specs:
+                    raise
+                # NRC 0x22 on `80 02` is exclusively a 2-bit RF frequency code mismatch (`P[8] != (DID_0A65[0] >> 1) & 3`).
+                # Probe remaining 2-bit frequency codes (prioritizing 0x03 = 434.42 MHz).
+                r_80_02 = b""
+                for cand_freq in (0x03, 0x02, 0x01, 0x00):
+                    if cand_freq == eff_freq:
+                        continue
+                    cand_entries = [
+                        (
+                            seq_i,
+                            bcm_encrypt_ffb_key_record(
+                                k_ffb_bytes,
+                                s_arg,
+                                rolling_counter=c_arg,
+                                freq_code=cand_freq,
+                            ),
+                        )
+                        for seq_i, (s_arg, c_arg) in enumerate(parsed_key_specs, start=1)
+                    ]
+                    cand_80_02 = bcm_build_wfs_80_02(cand_entries)
+                    try:
+                        r_80_01 = link.request_wfs(cur_pdu_80_01, expected_first_byte=0xC0, timeout=3.0)
+                        r_80_02 = link.request_wfs(cand_80_02, expected_first_byte=0xC0, timeout=3.5)
+                        if r_80_02[:2] == b"\xc0\x02":
+                            eff_freq = cand_freq
+                            norm_entries = cand_entries
+                            pdu_80_02 = cand_80_02
+                            break
+                    except UdsNegativeResponse as retry_exc:
+                        if retry_exc.nrc == 0x22:
+                            continue
+                        raise
+                if r_80_02[:2] != b"\xc0\x02":
+                    raise
+            return r_80_01, r_80_02, eff_freq, norm_entries, pdu_80_02
+
         reporter.step(
             2,
             4,
@@ -2265,61 +2841,45 @@ def can_bcm_adapt_ffb(
                 "WFS Ch 3 Step 1 (0x17F8140E): sending FFB channel secret 80 01 || AES_GFA(K_ffb)",
             ),
         )
-        resp_80_01 = link.request_wfs(pdu_80_01, expected_first_byte=0xC0, timeout=3.0)
-        if resp_80_01[:2] != b"\xc0\x01":
-            raise RuntimeError(
-                tr(
-                    f"BCM отклонил команду 80 01: получен ответ {resp_80_01.hex().upper()} (ожидался C0 01)",
-                    f"BCM rejected 80 01: received {resp_80_01.hex().upper()} (expected C0 01)",
-                )
-            )
-
-        reporter.step(
-            3,
-            4,
-            tr(
-                f"Шаг 2 WFS Ch 3 (0x17F8140E): передача списка радиоключей 80 02 ({len(norm_entries)} шт., {BCM_FREQUENCIES.get(eff_freq, hex(eff_freq))})",
-                f"WFS Ch 3 Step 2 (0x17F8140E): sending FFB key records 80 02 ({len(norm_entries)} key(s), {BCM_FREQUENCIES.get(eff_freq, hex(eff_freq))})",
-            ),
-        )
         try:
-            resp_80_02 = link.request_wfs(pdu_80_02, expected_first_byte=0xC0, timeout=3.5)
-        except UdsNegativeResponse as exc_22:
-            if exc_22.nrc != 0x22 or not parsed_key_specs:
+            resp_80_01, resp_80_02, eff_freq, norm_entries, pdu_80_02 = _run_wfs_80_01_02(pdu_80_01)
+        except UdsNegativeResponse as exc_wfs:
+            if exc_wfs.nrc != 0x35:
                 raise
-            # NRC 0x22 on `80 02` is exclusively a 2-bit RF frequency code mismatch (`P[8] != (DID_0A65[0] >> 1) & 3`).
-            # Probe remaining 2-bit frequency codes (prioritizing 0x03 = 434.42 MHz).
-            resp_80_02 = b""
-            for cand_freq in (0x03, 0x02, 0x01, 0x00):
-                if cand_freq == eff_freq:
-                    continue
-                cand_entries = [
-                    (
-                        seq_i,
-                        bcm_encrypt_ffb_key_record(
-                            k_ffb_bytes,
-                            s_arg,
-                            rolling_counter=c_arg,
-                            freq_code=cand_freq,
-                        ),
+            can_xcp_fallback = (
+                gfa_source == "provided"
+                and not (passport and bcm_is_non_continental(passport))
+                and (bool(profile.get("matched")) or bool(sw_profile))
+            )
+            if can_xcp_fallback:
+                reporter.warning(
+                    tr(
+                        "09 BCM отклонил 80 02 с кодом 7F 80 02 35 (указанный GFA не совпадает с GFA внутри 09 BCM) — считываем фактический GFA из 09 BCM по XCP и повторяем 80 01 + 80 02…",
+                        "09 BCM rejected 80 02 with 7F 80 02 35 (provided GFA does not match 09 BCM's stored GFA) — reading actual GFA from 09 BCM via XCP and retrying 80 01 + 80 02…",
                     )
-                    for seq_i, (s_arg, c_arg) in enumerate(parsed_key_specs, start=1)
-                ]
-                cand_80_02 = bcm_build_wfs_80_02(cand_entries)
+                )
                 try:
-                    resp_80_01 = link.request_wfs(pdu_80_01, expected_first_byte=0xC0, timeout=3.0)
-                    resp_80_02 = link.request_wfs(cand_80_02, expected_first_byte=0xC0, timeout=3.5)
-                    if resp_80_02[:2] == b"\xc0\x02":
-                        eff_freq = cand_freq
-                        norm_entries = cand_entries
-                        pdu_80_02 = cand_80_02
-                        break
-                except UdsNegativeResponse as retry_exc:
-                    if retry_exc.nrc == 0x22:
-                        continue
+                    gfa_info = _read_bcm_gfa_in_session(link, profile, preserve_ffb=False, reporter=reporter)
+                    actual_bcm_gfa = bytes.fromhex(gfa_info["gfa_working_hex"])
+                except Exception as xcp_exc:
+                    raise _err_wfs_80_02_nrc35(str(xcp_exc)) from exc_wfs
+                if actual_bcm_gfa == gfa_bytes:
+                    raise _err_wfs_80_02_nrc35(
+                        tr("считанный по XCP GFA совпадает с указанным", "XCP-read GFA matches the provided value")
+                    ) from exc_wfs
+                gfa_bytes = actual_bcm_gfa
+                gfa_source = "bcm_xcp_fallback"
+                pdu_80_01 = bcm_build_wfs_80_01(gfa_bytes, k_ffb_bytes)
+                try:
+                    resp_80_01, resp_80_02, eff_freq, norm_entries, pdu_80_02 = _run_wfs_80_01_02(pdu_80_01)
+                except UdsNegativeResponse as retry_35:
+                    if retry_35.nrc == 0x35:
+                        raise _err_wfs_80_02_nrc35(
+                            tr("повтор после авточтения GFA из 09 BCM также вернул 7F 80 02 35", "retry after auto-reading 09 BCM GFA also returned 7F 80 02 35")
+                        ) from retry_35
                     raise
-            if resp_80_02[:2] != b"\xc0\x02":
-                raise
+            else:
+                raise _err_wfs_80_02_nrc35() from exc_wfs
         if resp_80_02[:2] != b"\xc0\x02":
             raise RuntimeError(
                 tr(
@@ -2344,9 +2904,10 @@ def can_bcm_adapt_ffb(
                 f"FFB adaptation completed (C0 01 -> C0 02): {len(norm_entries)} key(s) written, DID 0x1983 = {status_after.get('ffb_1983_hex', '')}",
             )
         )
-        return {
+        result_ffb: dict[str, Any] = {
             "ecu_kind": "bcm",
             "operation": "adapt_ffb",
+            "timestamp_utc": datetime.now(timezone.utc).isoformat(),
             "via_gateway": bool(via_gateway),
             "gateway_bridged": bool(bridged),
             "profile": profile,
@@ -2364,6 +2925,17 @@ def can_bcm_adapt_ffb(
             "status_before": status_before,
             "status_after": status_after,
         }
+        eff_session_dir = _resolve_bcm_session_dir(
+            passport,
+            profile,
+            "bcm_adapt_ffb",
+            session_dir=session_dir,
+            out_root=out_root,
+            dumps=False,
+            reporter=reporter,
+        )
+        _try_save_bcm_session_report(result_ffb, eff_session_dir, reporter=reporter)
+        return result_ffb
 
 
 def can_bcm_adapt_ffb_from_cluster(
@@ -2381,6 +2953,8 @@ def can_bcm_adapt_ffb_from_cluster(
     gateway_bridge: bool = False,
     gateway_channel: int = 0,
     sw_profile: str | None = None,
+    session_dir: Path | None = None,
+    out_root: Path | None = None,
     log_path: Path | None = None,
     reporter: OperationReporter = NULL_REPORTER,
 ) -> dict[str, Any]:
@@ -2500,6 +3074,8 @@ def can_bcm_adapt_ffb_from_cluster(
 
     # Optionally synchronize BCM GFA to cluster's /1 GFA before FFB adaptation if requested
     if sync_bcm_gfa_to_cluster and cluster_mat.get("gfa_hex"):
+        sub_keys_dir = (Path(session_dir) / "pre_sync_keys") if _nonempty_path(session_dir) is not None else None
+        sub_write_dir = (Path(session_dir) / "pre_sync_gfa_write") if _nonempty_path(session_dir) is not None else None
         ika_for_sync = current_bcm_ika
         if not ika_for_sync:
             keys_res = can_bcm_read_keys(
@@ -2510,6 +3086,8 @@ def can_bcm_adapt_ffb_from_cluster(
                 gateway_bridge=gateway_bridge,
                 gateway_channel=gateway_channel,
                 sw_profile=sw_profile,
+                session_dir=sub_keys_dir,
+                out_root=None if sub_keys_dir is not None else out_root,
                 log_path=log_path,
                 reporter=reporter,
             )
@@ -2525,6 +3103,8 @@ def can_bcm_adapt_ffb_from_cluster(
             gateway_bridge=gateway_bridge,
             gateway_channel=gateway_channel,
             sw_profile=sw_profile,
+            session_dir=sub_write_dir,
+            out_root=None if sub_write_dir is not None else out_root,
             log_path=log_path,
             reporter=reporter,
         )
@@ -2564,6 +3144,8 @@ def can_bcm_adapt_ffb_from_cluster(
         gateway_bridge=gateway_bridge,
         gateway_channel=gateway_channel,
         sw_profile=sw_profile,
+        session_dir=session_dir,
+        out_root=out_root,
         log_path=log_path,
         reporter=reporter,
     )

@@ -290,11 +290,11 @@ def test_fpke_memory_pages_check_the_selected_adapter_and_the_gateway_separately
 
 # sha256 of the hardware-verified bridge applet per target channel: the burst variant must never change these
 VERIFIED_BRIDGE_APPLETS = {
-    0: "9b5104880f58ffa55d5d93f5ac5c19fe7dedd713b8f701dc7b67f8528cb8c29e",
-    1: "2a229ceb706cb1c8642766a50844777cf7d840e445ab245a54cf4528dcb659b3",
-    2: "60025a0c968faec1397dbe3c11d473f3c800f172a091dab72e98446a3b877e9a",
-    4: "3cc0e732a83f4608b7d1e802aa50a2658e2875d18382fc6b062eb4486407fb04",
-    5: "83eb52d5ace8cf764b7cf6c67d425a15f1af10f4dc4667692fa8fe6ee0daf975",
+    0: "7c91629dc4ecc693dbb2fe39a1addc640d32278e7ae89197667eed3e3ff2552d",
+    1: "877112c89ca508f750c1ab4b5577af507f9c1790268bcd51dfc325c8ddc1cf93",
+    2: "9389317d325b00e02040af1d5a41babadbb25efa39a822ffd0bc8745ce83c41d",
+    4: "7ee7401632a8560167a7c26788d329dc1ba0ed0e3e0cd15e11274ffe014faa00",
+    5: "501eb5c29b7e3a5336c0c2f99efa712c63ae0f3d21c54ec22f271259d52a10f7",
 }
 
 
@@ -307,12 +307,14 @@ def test_the_bridge_applet_without_a_burst_stays_byte_identical() -> None:
         assert len(blob) % 4 == 0
         assert hashlib.sha256(blob).hexdigest() == digest
         # Every channel applet must program PIS0 (0xFFC14700 = 0x5FEF), PIS1 (0xFFC14704 = 0x0AAA),
-        # and P18_3 (DIO 42: PMC18 0xFFC10448, P18 0xFFC10048 |= 0x0008, PM18 0xFFC10348 &= ~0x0008)
+        # P18_3 (DIO 42: PMC18 0xFFC10448, P18 0xFFC10048 |= 0x0008, PM18 0xFFC10348 &= ~0x0008),
+        # and wait ~4-5 ms (10,000 WDT-safe loops) for the transceiver rail + STB pins to settle.
         for reg_addr in (0xFFC14700, 0xFFC14704, 0xFFC10448, 0xFFC10048, 0xFFC10348):
             assert struct.pack("<HI", 0x0626, reg_addr) in blob
         assert struct.pack("<HH", 0x3E80, 0x5FEF) in blob  # ori 0x5FEF, r0, r7 (PIS0)
         assert struct.pack("<HH", 0x3E80, 0x0AAA) in blob  # ori 0x0AAA, r0, r7 (PIS1)
         assert struct.pack("<HH", 0x3E87, 0x0008) in blob  # ori 0x0008, r7, r7 (P18_3 = 1)
+        assert struct.pack("<HI", 0x062A, 10_000) in blob  # mov 10000, r10 (WAIT_TRCV_SETTLE)
 
 
 def test_the_burst_table_rides_at_the_end_of_the_applet_as_tmid_plus_data() -> None:
@@ -1411,4 +1413,40 @@ def test_direct_dpdu_rawmode_allowed_for_kombi_bcm_mrr_elv_and_blocked_for_fpke(
     assert MrrScreen._xcp_available(m_j2534) is False  # type: ignore[arg-type]
 
 
+@pytest.mark.parametrize(
+    "lang,target_ch,expected_tokens",
+    [
+        ("ru", 0, ("ch0", "Komfort CAN", "подшине", "Diag CAN (ch3)")),
+        ("en", 0, ("ch0", "Komfort CAN", "sub-bus", "Diag CAN (ch3)")),
+        ("ru", 2, ("ch2", "Extended CAN", "подшине", "Diag CAN (ch3)")),
+        ("en", 2, ("ch2", "Extended CAN", "sub-bus", "Diag CAN (ch3)")),
+    ],
+)
+def test_issue_172_fire_burst_na_error_mentions_sub_bus_vs_diag_can(
+    monkeypatch,
+    lang: str,
+    target_ch: int,
+    expected_tokens: tuple[str, ...],
+) -> None:
+    """#172: BURST-NA error advises verifying wiring to the gateway target sub-bus rather than Diag CAN (ch3)."""
+    from contitool.can import workflows
+    from contitool.can.bridge import bridge_bus_label
 
+    set_lang(lang)
+    monkeypatch.setattr(workflows, "enter_ram_loader", lambda link, **kw: {"loader_ready": True})
+    frames = [(0x1BFCA2ED, bytes(range(8))), (0x17FA0E14, bytes(8))]
+    fake = FakeMultiEcuBus()
+    fake.burst_reply = J533_BRIDGE_BURST_FAIL
+    with j533_can_bridge(
+        "fake",
+        interface="slcan",
+        target_channel=target_ch,
+        bus=fake,
+        burst_frames=frames,
+    ) as bridge:
+        with pytest.raises(RuntimeError) as exc_info:
+            bridge.fire_burst(frames)
+    msg = str(exc_info.value)
+    assert bridge_bus_label(target_ch) in msg
+    for token in expected_tokens:
+        assert token in msg

@@ -1,5 +1,446 @@
 # Changelog / История изменений
 
+## 2.3.0-rc21 — 2026-12-05
+
+> [!WARNING]
+> **🇷🇺 Релиз-кандидат `2.3.0-rc21` — тестовая сборка ветки `2.3.0`, не основной релиз.**
+> Для повседневной работы со шлюзом `19 J533` оставайтесь на стабильном **[`v2.2.1a`](https://github.com/perkthefox/mqb_contitool/releases/latest)**. Все изменения ветки `2.3.0` и чеклист обкатки отслеживаются в **[PR #58](https://github.com/perkthefox/mqb_contitool/pull/58)**.
+>
+> **🇬🇧 Release Candidate `2.3.0-rc21` — preview build of the `2.3.0` branch, not the stable release.**
+> For daily `19 J533` gateway work, stay on stable **[`v2.2.1a`](https://github.com/perkthefox/mqb_contitool/releases/latest)**. Full `2.3.0` tracking and stabilization checklist live in **[PR #58](https://github.com/perkthefox/mqb_contitool/pull/58)**.
+
+### 🇷🇺 Что нового в `2.3.0-rc21` (поверх `2.3.0-rc20`)
+- **`13 ACC MRR` (`5Q0 / 3QF` Gen 2 `MRRevo14F`: `0682`, `X720`, `0771`, `0780`) — статус `0xFF` в диагностическом ответе `UDS 22 3C 00` (#263):**
+  - В косметическом диагностическом обработчике `DID 0x3C00` для радаров Gen 2 байт статуса активных функций изменён с внутреннего значения координатора `0x4F` на `0xFF` (по аналогии с `3Q0` Gen 1), чтобы в ODIS по ODX-маске `EV_ACCBOSCHVW416` биты `0x10` (*Configuration*) и `0x20` (*Functions*) отображались как `OK / available` вместо `not OK / not available`.
+  - Радары и образы прошивок, ранее пропатченные в `v2.3.0-rc15..rc20` со старым диагностическим статусом `0x4F`, автоматически определяются как требующие обновления `3C00` (`partial / legacy`) и обновляются до `0xFF` (либо откатываются в заводской сток) в 1 клик по кнопке **«Обновить SWaP + 3C00…»** — при этом переписывается только верхний сектор с обработчиком `0x3C00`, а неизменённый сектор координатора пропускается.
+
+### 🇬🇧 What's New in `2.3.0-rc21` (since `2.3.0-rc20`)
+- **`13 ACC MRR` (`5Q0 / 3QF` Gen 2 `MRRevo14F`: `0682`, `X720`, `0771`, `0780`) — emit `0xFF` status byte in `UDS 22 3C 00` (#263):**
+  - Updated the Gen 2 cosmetic `DID 0x3C00` diagnostic callback to emit status byte `0xFF` instead of the internal coordinator value `0x4F` (matching `3Q0` Gen 1), so ODIS (`EV_ACCBOSCHVW416`) displays bits `0x10` (*Configuration: OK*) and `0x20` (*Functions: available*) cleanly.
+  - Radars and firmware dumps previously patched with `v2.3.0-rc15..rc20` (`0x4F` diagnostic byte) are automatically recognized as `partial / legacy` and upgrade to `0xFF` (or restore to factory stock) in 1 click via **“Update SWaP + 3C00…”**, rewriting only the modified `0x3C00` sector while skipping the unchanged coordinator sector.
+
+## 2.3.0-rc20 — 2026-12-05
+
+> [!WARNING]
+> **🇷🇺 Релиз-кандидат `2.3.0-rc20` — тестовая сборка ветки `2.3.0`, не основной релиз.**
+> Для повседневной работы со шлюзом `19 J533` оставайтесь на стабильном **[`v2.2.1a`](https://github.com/perkthefox/mqb_contitool/releases/latest)**. Все изменения ветки `2.3.0` и чеклист обкатки отслеживаются в **[PR #58](https://github.com/perkthefox/mqb_contitool/pull/58)**.
+>
+> **🇬🇧 Release Candidate `2.3.0-rc20` — preview build of the `2.3.0` branch, not the stable release.**
+> For daily `19 J533` gateway work, stay on stable **[`v2.2.1a`](https://github.com/perkthefox/mqb_contitool/releases/latest)**. Full `2.3.0` tracking and stabilization checklist live in **[PR #58](https://github.com/perkthefox/mqb_contitool/pull/58)**.
+
+### 🇷🇺 Что нового в `2.3.0-rc20` (поверх `2.3.0-rc19`)
+- **`19 Gateway J533` — устранение нерабочего режима удержания кнопки руля `MFL` (`S038 = 0x03`), автолечение дампов `rc17–rc19` и штатная двухкодовая схема `R / Cupra` (`0x70` + `0x71`):**
+  - Полная сквозная трассировка тракта `MFL_01 RX (0x00082E14)` → очередь AUTOSAR RTE `MultiKo_MainFunction 20 мс (0x000B487A)` → `FUN_c0864 (0x000C088E)` → `FUN_c046a` в прошивках `SW 5366` и `SW 5504` доказала, почему таймер удержания `S038 = 0x03` (`S038 & 0x02`) физически не срабатывает на кнопках руля: кадры `MFL_01` поступают через событийную очередь RTE (а не каждые `20 мс`), и на следующем же `20 мс` такте при пустой очереди (`r9 == 0`) `FUN_c0864` обнуляет `r13 = 0; r12 = 0` и сбрасывает таймер `S018` в состояние покоя, а при `MFL_Eventcode_1 > 1` выставляет флаг отмены.
+  - Из GUI и CLI удалены вводящие в заблуждение настройки удержания одной физической кнопки (`--mfl-long-press` / `--mfl-hold-ms`); все входы руля `MFL` (`0xFD` / `0xFE`) теперь строго записываются с проверенным `S038 = 0x01` (мгновенное срабатывание по приходу кода), `S039 = 0x03`, `S058 = 0x00`. Дампы, ранее сохранённые в `rc17–rc19` (`S038 = 0x03`, `S018/S019`, одиночный `0xFE`, `S039 = 0x04`, `S058 = 0x02`), автоматически восстанавливаются при сохранении (`S036 = 0xFD`, `S038 = 0x01`, `S018 = 0x01`, `S019 = 0x14`).
+  - Добавлена заводская двухкодовая схема сенсорной кнопки `R / Cupra` и внешних LIN-модулей (`PF00` / `PO00`): короткое нажатие `0x70` (`0xFD` → `S057[0]`) листает кольцо профилей, а сильное/долгое нажатие `0x71` (`0xFE` → `S057[1]`, `--mfl-second-key 0x71 --mfl-second-ring 6`) напрямую включает выбранный профиль (`Race / Sport / Individual`) с установкой флага прямого перехода `S044 = 0x0042` (`FUN_b4d52` @ `0x000B4DD8`). Также защищён дорожный переключатель `0xE8` (`Switch 1`) на датасетах `PF00` с шайбой `4Motion Active Control`.
+
+### 🇬🇧 What's New in `2.3.0-rc20` (since `2.3.0-rc19`)
+- **`19 Gateway J533` — remove broken single-button `MFL` timed hold (`S038 = 0x03`), auto-heal `rc17–rc19` dumps & support factory dual-keycode `R / Cupra` (`0x70` + `0x71`):**
+  - End-to-end trace of `MFL_01 RX (0x00082E14)` → `MultiKo_MainFunction` 20 ms queued RTE read (`0x000B487A`) → `FUN_c0864 (0x000C088E)` → `FUN_c046a` across `SW 5366` and `SW 5504` proved why `S038 = 0x03` (`S038 & 0x02`) never fires on real cars: `MFL_01` frames arrive through an event-queued RTE port, so on the next 20 ms tick with an empty queue (`r9 == 0`), `FUN_c0864` initializes `r13 = 0; r12 = 0`, clears `button_pressed`, and aborts the `S018` hold timer back to idle (and also sets `abort_flag` whenever `MFL_Eventcode_1 > 1`).
+  - Removed the non-functional single-button hold mode and hold-duration controls from GUI and CLI (`--mfl-long-press` / `--mfl-hold-ms` now fail fast with a clear hardware explanation); all `MFL` inputs (`0xFD` / `0xFE`) strictly emit verified `S038 = 0x01`, `S039 = 0x03`, `S058 = 0x00`. Dumps previously written by `rc17–rc19` (`S038 = 0x03`, modified `S018/S019`, lone `0xFE`, `S039 = 0x04`, `S058 = 0x02`) are automatically repaired on save (`S036 = 0xFD`, `S038 = 0x01`, `S018 = 0x01`, `S019 = 0x14`).
+  - Added factory `PF00` / `PO00` dual-keycode support for capacitive `R / Cupra` steering wheels and inline LIN modules: short press `0x70` (`0xFD` → `S057[0]`) cycles the profile ring while firm/long press `0x71` (`0xFE` → `S057[1]`, `--mfl-second-key 0x71 --mfl-second-ring 6`) jumps directly to `Race / Sport / Individual` with single-slot flag `S044 = 0x0042` (`FUN_b4d52` @ `0x000B4DD8`), while protecting the `0xE8` on-road switch (`Switch 1`) on `PF00` `4Motion` knob datasets.
+
+## 2.3.0-rc19 — 2026-12-05
+
+> [!WARNING]
+> **🇷🇺 Релиз-кандидат `2.3.0-rc19` — тестовая сборка ветки `2.3.0`, не основной релиз.**
+> Для повседневной работы со шлюзом `19 J533` оставайтесь на стабильном **[`v2.2.1a`](https://github.com/perkthefox/mqb_contitool/releases/latest)**. Все изменения ветки `2.3.0` и чеклист обкатки отслеживаются в **[PR #58](https://github.com/perkthefox/mqb_contitool/pull/58)**.
+>
+> **🇬🇧 Release Candidate `2.3.0-rc19` — preview build of the `2.3.0` branch, not the stable release.**
+> For daily `19 J533` gateway work, stay on stable **[`v2.2.1a`](https://github.com/perkthefox/mqb_contitool/releases/latest)**. Full `2.3.0` tracking and stabilization checklist live in **[PR #58](https://github.com/perkthefox/mqb_contitool/pull/58)**.
+
+### 🇷🇺 Что нового в `2.3.0-rc19` (поверх `2.3.0-rc18`)
+- **`19 Gateway J533` — настоящее длинное удержание кнопки руля (`MFL`) и настройка времени удержания (`200–2500 мс`):**
+  - Дизассемблирование автомата кнопок прошивок J533 `SW 5366..5504` (`FUN_bb6f2` → `FUN_c0864` → `FUN_c046a`) показало, что `S036 = 0xFD / 0xFE / 0xFB` — это индексы слотов `S057[0..2]` (на сенсорном руле `R` двухступенчатая кнопка шлёт два разных кода `0x70` и `0x71`), а режим удержания задаётся битом `0x02` в `S038` (`Action`, `0x07C7..0x07CB`) совместно с таймерами `S018` (`0x0015`, шаг `10 мс` от базы `0x0006` = `0x000A`, квантование по `20 мс`) и `S019` (`0x0016`).
+  - При выборе режима **«По длинному удержанию кнопки»** теперь записываются `S036 = 0xFD`, `S038 = 0x03`, `S018 = hold_ms / 10` (по умолчанию `800 мс`) и `S019 = 255`: короткое нажатие короче порога полностью игнорируется координатором `FPA` и остаётся за штатной функцией кнопки, а удержание дольше порога переключает профиль один раз. При переключении обратно на короткое нажатие восстанавливаются `S038 = 0x01`, `S018 = 0x01`, `S019 = 0x14`.
+  - В окне редактора `FPA` (вкладка «Кнопки MODE и руль») и в CLI (`parameterize ... --mfl-long-press --mfl-hold-ms <200..2500>`) добавлена настройка времени удержания в миллисекундах. Дампы от `rc18` с одиночной кнопкой `0xFE` + `S038 = 0x01` автоматически обновляются при сохранении.
+
+### 🇬🇧 What's New in `2.3.0-rc19` (since `2.3.0-rc18`)
+- **`19 Gateway J533` — true timed `MFL` long-press mode & customizable hold duration (`200–2500 ms`):**
+  - Full disassembly of the J533 button state machine across `SW 5366..5504` (`FUN_bb6f2` → `FUN_c0864` → `FUN_c046a`) established that `S036 = 0xFD / 0xFE / 0xFB` select `S057[0..2]` keycode slots (used by dual-keycode `0x70`/`0x71` capacitive `R` wheels), whereas timed long-press detection is controlled by bit `0x02` of `S038` (`Action` at `0x07C7..0x07CB`) together with header timers `S018` (`0x0015`, `10 ms` units scaled by `u16_be@0x0006 = 10` into `20 ms` ticks) and `S019` (`0x0016`).
+  - Selecting **“On long press / hold”** now writes `S036 = 0xFD`, `S038 = 0x03`, `S018 = hold_ms / 10` (default `800 ms`), and `S019 = 255`: short taps released before the threshold are ignored by `FPA` (preserving the button's short-press cluster action), while holding past the threshold cycles the driving profile once. Switching back to short press restores `S038 = 0x01`, `S018 = 0x01`, `S019 = 0x14`.
+  - Added customizable hold duration (`200–2500 ms`) in both the `FPA` GUI editor (“MODE & wheel buttons” tab) and CLI (`parameterize ... --mfl-long-press --mfl-hold-ms <200..2500>`). Single-button `rc18` dumps (`0xFE` + `S038 = 0x01`) are automatically upgraded on save.
+
+## 2.3.0-rc18 — 2026-12-04
+
+> [!WARNING]
+> **🇷🇺 Релиз-кандидат `2.3.0-rc18` — тестовая сборка ветки `2.3.0`, не основной релиз.**
+> Для повседневной работы со шлюзом `19 J533` оставайтесь на стабильном **[`v2.2.1a`](https://github.com/perkthefox/mqb_contitool/releases/latest)**. Все изменения ветки `2.3.0` и чеклист обкатки отслеживаются в **[PR #58](https://github.com/perkthefox/mqb_contitool/pull/58)**.
+>
+> **🇬🇧 Release Candidate `2.3.0-rc18` — preview build of the `2.3.0` branch, not the stable release.**
+> For daily `19 J533` gateway work, stay on stable **[`v2.2.1a`](https://github.com/perkthefox/mqb_contitool/releases/latest)**. Full `2.3.0` tracking and stabilization checklist live in **[PR #58](https://github.com/perkthefox/mqb_contitool/pull/58)**.
+
+### 🇷🇺 Что нового в `2.3.0-rc18` (поверх `2.3.0-rc17`)
+- **`19 Gateway J533` — исправление переключения профилей движения `FPA` кнопкой на руле (`MFL` / `ZDC #4`):**
+  - В соответствии с парсером кнопок прошивок `SW 5366..5504` (`FUN_bb6f2`, `FUN_c0864`, `FUN_b2eca`, `FUN_b4d62`) короткое нажатие теперь записывает `S036 = 0xFD` + `S057[0] = keycode`, а длинное удержание — `S036 = 0xFE` + `S057[1] = keycode`.
+  - В `S039` (`Loop`, `0x07CC`) всегда записывается `0x03` (ранее при длинном удержании записывалось `0x04`, которое прошивка J533 отбрасывает проверкой `cmp 3; bh`), а в `S058` (`0x081A`) — `0x00` вместо `0x02` (ранее `0x02` блокировало нажатия на автомобилях без меню программируемой кнопки Audi MMI). Ранее сохранённые дампы со старыми `S039 = 0x04` / `S058 = 0x02` автоматически исправляются при пересохранении в редакторе.
+  - На автомобилях с шайбой / кнопкой `4Motion Active Control` (`OZ00`, `J600`, ссылка `0xE7..0xEA` на дорожный список `sw=1`) исправлено формирование кольца дорожных профилей в `default_cycle_ring()` и `button_config()` (`[5, 1, 2, 3, 7]` вместо `[2]` или сырого кольца шайбы `[8, 232, 4, 9]`). Заводские датасеты `R / Cupra / RS` с двумя одновременными входами руля (`0xFD` + `0xFE`) сохраняются без потерь при редактировании других вкладок, а резерв `S206..S216` (`0x0EF7..0x10FB`) остаётся нетронутым для совместимости с `SW 5366` / `5388`.
+  - Обновлены пресеты `MFL_KEYCODE_PRESETS` (подтверждённые коды LIN `0x0E` / `DID 0x1F07`: `0x19` Голос, `0x23` VIEW, `0x0C` Меню ассистентов, `0x25` Обогрев руля, `0x70`/`0x71` кнопка `R / Cupra`, `0x21` кнопка `*` Audi).
+
+### 🇬🇧 What's New in `2.3.0-rc18` (since `2.3.0-rc17`)
+- **`19 Gateway J533` — fix `FPA` driving-profile switching via steering-wheel (`MFL`) button (`ZDC #4`):**
+  - Aligned `FpaDataset.configure_buttons()` and `button_config()` with J533 firmware `SW 5366..5504` (`FUN_bb6f2`, `FUN_c0864`, `FUN_b2eca`, `FUN_b4d62`): short press now writes `S036 = 0xFD` + `S057[0] = keycode`, and long press writes `S036 = 0xFE` + `S057[1] = keycode`.
+  - Fixed `S039` (`Loop` at `0x07CC`) to always write `0x03` (replacing out-of-range `0x04` rejected by `cmp 3; bh` in firmware) and `S058` (`0x081A`) to write `0x00` instead of `0x02` (which gated presses behind Audi's MMI programmable-button bit). Legacy dumps containing `S039 = 0x04` / `S058 = 0x02` are automatically healed when saved in the FPA editor.
+  - Fixed `default_cycle_ring()` and `button_config()` on `4Motion Active Control` datasets (`OZ00` / `J600` with `0xE7..0xEA` sub-switch references) so the on-road profile ring resolves to `[5, 1, 2, 3, 7]` instead of collapsing to `[2]` or copying raw knob entries `[8, 232, 4, 9]`. Dual-MFL factory `R / Cupra / RS` datasets (`0xFD` + `0xFE`) stay untouched when editing other tabs, and `S206..S216` (`0x0EF7..0x10FB`) remain untouched for `SW 5366` / `5388` zero-reserve compatibility.
+  - Updated `MFL_KEYCODE_PRESETS` with verified MQB LIN `0x0E` / `DID 0x1F07` button codes (`0x19` Voice, `0x23` VIEW, `0x0C` Assistants menu, `0x25` Heated wheel, `0x70`/`0x71` `R / Cupra`, `0x21` Audi `*` Star/Joker).
+
+## 2.3.0-rc17 — 2026-12-04
+
+> [!WARNING]
+> **🇷🇺 Релиз-кандидат `2.3.0-rc17` — тестовая сборка ветки `2.3.0`, не основной релиз.**
+> Для повседневной работы со шлюзом `19 J533` оставайтесь на стабильном **[`v2.2.1a`](https://github.com/perkthefox/mqb_contitool/releases/latest)**. Все изменения ветки `2.3.0` и чеклист обкатки отслеживаются в **[PR #58](https://github.com/perkthefox/mqb_contitool/pull/58)**.
+>
+> **🇬🇧 Release Candidate `2.3.0-rc17` — preview build of the `2.3.0` branch, not the stable release.**
+> For daily `19 J533` gateway work, stay on stable **[`v2.2.1a`](https://github.com/perkthefox/mqb_contitool/releases/latest)**. Full `2.3.0` tracking and stabilization checklist live in **[PR #58](https://github.com/perkthefox/mqb_contitool/pull/58)**.
+
+### 🇷🇺 Что нового в `2.3.0-rc17` (поверх `2.3.0-rc16`)
+- **`13 ACC Radar` (MRR) — надёжная работа через VNCI 6154A D-PDU RawMode и защита до стирания Flash ([issues #236](https://github.com/perkthefox/mqb_contitool/issues/236), [#238](https://github.com/perkthefox/mqb_contitool/issues/238), [#244](https://github.com/perkthefox/mqb_contitool/issues/244)):**
+  - На адаптерах D-PDU (`VNCI 6154A` / `VAS 6154`) загрузка флеш-драйверов в SRAM переведена на подтверждаемый `XCP DOWNLOAD` + проверка `BUILD_CHECKSUM` вместо неподтверждаемого 29-битного потокового режима RawMode, где USB-паузы клонов VNCI приводили к потере кадров и смещению контрольной суммы.
+  - Во всех режимах записи секторов Code Flash контрольная сумма всех трёх SRAM-областей драйвера теперь принудительно проверяется через `BUILD_CHECKSUM` **строго до переключения `synch_slot` и до стирания сектора Flash**.
+  - Увеличен счётчик ожидания кадра `wait_rx` в обоих SRAM-драйверах (`0x00200000 → 0x00A00000`, ~`1.2 с`), добавлена склейка буферизованных дубликатов `0x77E READY` (без задержки `0.1 с` на `slcan`), фильтрация устаревших in-flight повторов и запоздалых `FF 00` DTO перед первым пакетом, а также микро-пейсинг `1.5 мс` между кадрами на D-PDU.
+- **`13 ACC Radar` (MRR) — пробуждение подшины J533 (`NMH_Gateway 0x17F00010`), удержание `S3Server` и автопоиск `ch4` ([issues #242](https://github.com/perkthefox/mqb_contitool/issues/242), [#246](https://github.com/perkthefox/mqb_contitool/issues/246)):**
+  - В `send_wake_pulse()` добавлены кадры VW `NMH_Gateway` (`0x17F00010`), совпадающие с аппаратным RX-фильтром FlexCAN радаров `5Q0907572` / `3QF907561`. Перед входом шлюза `19 J533` в RAM-мост (и между перебором подшин) радар переводится в `10 03` + `3E 00` для удержания 5-секундного таймера `S3Server`, пока шлюз перезапускается. В автопоиск подшин RAM-моста добавлен канал `ch4` (`ch2 → ch0 → ch1 → ch4 → ch5`).
+  - Для ранних прошивок `EV_ACCMRRBoschVW372` (`5Q0907572D` SW `0304`, [#242](https://github.com/perkthefox/mqb_contitool/issues/242)), отклоняющих запись `DID 0x0902` с `NRC 0x31`, добавлен fallback через `10 4F` и понятная диагностика на русском и английском.
+  - В режиме восстановления `FBLv` через штатную маршрутизацию шлюза ([#243](https://github.com/perkthefox/mqb_contitool/issues/243)) скорректирован интервал опроса `10 02` (`35 мс`) и добавлено предупреждение о задержке ретрансляции J533 при бутлупе.
+- **`13 ACC Radar` (`5Q0907572P` / `3QF907561D` SW `0682`) — хэши профиля и диагностика `B201200 (DATASET_MISMATCH)` на столе ([issue #237](https://github.com/perkthefox/mqb_contitool/issues/237)):**
+  - В профиль `0682` добавлены эталонные SHA-256 стокового и пропатченного образа `DB_10FLASHDATA_0682.bin`. Статический анализ прошивки `0682` подтвердил отсутствие каких-либо проверок CRC прикладного Code Flash (`0x00042000..0x001FFFFF`) и установил точную причину появления `B201200` (`0x201000`, `Dem_EventId = 0x7C`): флаг несоответствия марки/модели сохраняется в `DFLASH0` (`NvM` блок `0x25`) при записи параметрии на столе без CAN-сигналов `Systeminfo_01` / `Diagnose_01` от шлюза и маскируется менеджером `Dem` (`EnableCondition 0`), пока активна блокировка CP/SWaP. При обнаружении активного `0x201000` после операций CP/SWaP выводится подробная подсказка.
+- **`19 Gateway J533` — сопоставление таблицы ZDC по смещению `DataFlash` на `SW 5304` (`ODX 013023`) и диагностика `FBL EraseMemory` ([issues #241](https://github.com/perkthefox/mqb_contitool/issues/241), [#245](https://github.com/perkthefox/mqb_contitool/issues/245)):**
+  - Исправлен разбор таблицы дескрипторов ZDC в `parse_cflash_zdc_upload_map()`: строки таблицы в `Cflash.bin` теперь сопоставляются с логическими индексами `ZDC #0..#6` по смещению блока в `DataFlash` (`0x1340 → ZDC #4 MAIN_GW`), что устраняет ложную ошибку `No populated ZDC blocks found` на шлюзах `3Q0907530G` SW `5304` (`013023`), где строки `BEM` и `MAIN_GW` идут в другом порядке.
+  - В `can_flash_frf()` добавлена перехватка `FblEraseFailedError` (`71 01 FF 00 01`) с понятной диагностикой (код в блоке ещё не стёрт).
+- **`17 Kombi VDD` и `17 FPK_E` — маршрутизация аналоговых приборок `MQB-A0`, контроль потока `0x1BFCA2EE` и авто-стирание при `status=4` ([issues #223](https://github.com/perkthefox/mqb_contitool/issues/223), [#233](https://github.com/perkthefox/mqb_contitool/issues/233), [#234](https://github.com/perkthefox/mqb_contitool/issues/234), [#235](https://github.com/perkthefox/mqb_contitool/issues/235)):**
+  - Аналоговые приборные панели VDO `MQB-A0` (`2G0920740C`, `6F0920740A`, `920640..920960` на `EV_DashBoardVDDMQBA0`) теперь корректно направляются в модуль `17 Kombi VDD` вместо `FPK_E`.
+  - После отправки потока кадров в `fpke_establish_level8()` проверяются ответы отказа `14 ED` / `14 EE` / `14 EF` на `0x1BFCA2EE` до чтения памяти (вместо неинформативного `7f2333`).
+  - В `fpke_write_dflash_blocks_in_session()` при ответе `status == 4` (`PRGERR`, `FSTATR=0x00009000`) на нестираемом 64-байтном блоке автоматически выполняется повторная запись с `do_erase=True`.
+
+### 🇬🇧 What's New in `2.3.0-rc17` (since `2.3.0-rc16`)
+- **`13 ACC Radar` (MRR) — VNCI 6154A D-PDU RawMode reliability & pre-erase SRAM checksum gate ([issues #236](https://github.com/perkthefox/mqb_contitool/issues/236), [#238](https://github.com/perkthefox/mqb_contitool/issues/238), [#244](https://github.com/perkthefox/mqb_contitool/issues/244)):**
+  - On D-PDU adapters (`VNCI 6154A` / `VAS 6154`), SRAM flash-driver uploads now use ACKed `XCP DOWNLOAD` + `BUILD_CHECKSUM` verification instead of un-ACKed 29-bit RawMode burst streaming.
+  - `xcp_flash_write_sectors()` now verifies `BUILD_CHECKSUM` on all three SRAM flash-driver regions **before** arming `synch_slot` or erasing any Code Flash sector.
+  - Extended `wait_rx` frame timeout in both SRAM stream drivers (`0x00200000 → 0x00A00000`, ~`1.2 s`), coalesced back-to-back buffered `0x77E READY` frames (`slcan`-safe), filtered stale `<100 ms` in-flight retries and late `FF 00` DTOs prior to batch 1, and added `1.5 ms` inter-frame pacing on D-PDU.
+- **`13 ACC Radar` (MRR) — `NMH_Gateway` (`0x17F00010`) sub-bus wakeup, `S3Server` hold & `ch4` bridge discovery ([issues #242](https://github.com/perkthefox/mqb_contitool/issues/242), [#246](https://github.com/perkthefox/mqb_contitool/issues/246)):**
+  - Added VW `NMH_Gateway` (`0x17F00010`) frames to `send_wake_pulse()` matching hardware FlexCAN RX mailboxes on `5Q0907572` / `3QF907561` radars, armed the radar's 5.0 s `S3Server` timer (`10 03` + `3E 00`) right before J533 enters its RAM bridge (and between sub-bus probes), and added `ch4` to automatic bridge sub-bus discovery (`ch2 → ch0 → ch1 → ch4 → ch5`).
+  - Added `10 4F` fallback and clear bilingual diagnostics when early `EV_ACCMRRBoschVW372` firmware (`5Q0907572D` SW `0304`, [#242](https://github.com/perkthefox/mqb_contitool/issues/242)) rejects `DID 0x0902` (`NRC 0x31`), plus tuned `FBLv` recovery polling (`35 ms`) and gateway-latency guidance over native J533 routing ([#243](https://github.com/perkthefox/mqb_contitool/issues/243)).
+- **`13 ACC Radar` (`5Q0907572P` / `3QF907561D` SW `0682`) — verified SHA-256 hashes & bench `B201200 (DATASET_MISMATCH)` explanation ([issue #237](https://github.com/perkthefox/mqb_contitool/issues/237)):**
+  - Populated verified stock and CP-disabled `SHA-256` hashes for profile `0682` (`DB_10FLASHDATA_0682.bin`) and added a clear bilingual diagnostic note when `0x201000` (`B201200 DATASET_MISMATCH`) unmasks after CP/SWaP inhibition clears on a bench (persisted in `DFLASH0` `NvM` block `0x25` when parameterized without J533 `Systeminfo_01` / `Diagnose_01` vehicle variant signals).
+- **`19 Gateway J533` — `DataFlash`-offset ZDC map matching on `SW 5304` (`ODX 013023`) & `FBL EraseMemory` diagnostics ([issues #241](https://github.com/perkthefox/mqb_contitool/issues/241), [#245](https://github.com/perkthefox/mqb_contitool/issues/245)):**
+  - `parse_cflash_zdc_upload_map()` now maps CFlash ZDC descriptor rows to logical `ZDC #0..#6` indices by `DataFlash` offset (`0x1340 → ZDC #4 MAIN_GW`), fixing `No populated ZDC blocks found` on `3Q0907530G` SW `5304` (`013023`) where `BEM` and `MAIN_GW` rows are ordered differently.
+  - Handled `FblEraseFailedError` (`71 01 FF 00 01`) in `can_flash_frf()` with a clear bilingual diagnostic message.
+- **`17 Kombi VDD` & `17 FPK_E` — `MQB-A0` analog cluster routing, post-stream `0x1BFCA2EE` check & `status=4` erase retry ([issues #223](https://github.com/perkthefox/mqb_contitool/issues/223), [#233](https://github.com/perkthefox/mqb_contitool/issues/233), [#234](https://github.com/perkthefox/mqb_contitool/issues/234), [#235](https://github.com/perkthefox/mqb_contitool/issues/235)):**
+  - Routed analog VDO `MQB-A0` clusters (`2G0920740C`, `6F0920740A`, `920640..920960` on `EV_DashBoardVDDMQBA0`) to `17 Kombi VDD` instead of `FPK_E`, surfaced `14 ED/EE/EF` stream rejections on `0x1BFCA2EE` immediately after the frame burst, and retried `status == 4` (`PRGERR`) non-erased 64-byte DFlash block writes with `do_erase=True`.
+
+## 2.3.0-rc16 — 2026-12-03
+
+> [!WARNING]
+> **🇷🇺 Релиз-кандидат `2.3.0-rc16` — тестовая сборка ветки `2.3.0`, не основной релиз.**
+> Для повседневной работы со шлюзом `19 J533` оставайтесь на стабильном **[`v2.2.1a`](https://github.com/perkthefox/mqb_contitool/releases/latest)**. Все изменения ветки `2.3.0` и чеклист обкатки отслеживаются в **[PR #58](https://github.com/perkthefox/mqb_contitool/pull/58)**.
+>
+> **🇬🇧 Release Candidate `2.3.0-rc16` — preview build of the `2.3.0` branch, not the stable release.**
+> For daily `19 J533` gateway work, stay on stable **[`v2.2.1a`](https://github.com/perkthefox/mqb_contitool/releases/latest)**. Full `2.3.0` tracking and stabilization checklist live in **[PR #58](https://github.com/perkthefox/mqb_contitool/pull/58)**.
+
+### 🇷🇺 Что нового в `2.3.0-rc16` (поверх `2.3.0-rc15`)
+- **`13 ACC Radar` (MRR) — безопасное пассивное завершение прерванного SRAM-драйвера перед очисткой XCP ([PR #232](https://github.com/perkthefox/mqb_contitool/pull/232)):**
+  - При обрыве потоковой загрузки драйвера в SRAM (`_stream_on_ready`) блок очистки `finally:` теперь сначала пассивно дожидается выхода активного SRAM-драйвера и ответа `XCP 0xFF/0xFE` (`_quiesce_aborted_sram_stream`, до `6 с`), прежде чем отправлять `SET_MTA (0xF6)` и восстанавливать SRAM. Это исключает ситуацию, когда активный драйвер в ЭБУ принимал кадр очистки `SET_MTA` за полезные данные, сбрасывал таймер `wait_rx` и ломал восстановление SRAM.
+  - Дополнительное усиление: флаг `_stream_left_ecu_active` выставляется строго после отправки `XCP SYNCH (FC 00)`, при отвале адаптера (`bus.spent`) ожидание завершается мгновенно без 6-секундной паузы, а шаги очистки в `cleanup_steps` также защищены при отмене/прерывании (`BaseException`).
+- **`13 ACC Radar` (MRR) — захват стартового окна загрузчика `FBLv` в режиме восстановления (`recovery_mode=True`):**
+  - В `can_mrr_flash_frf(..., recovery_mode=True)` добавлен `_enter_mrr_fblv_recovery_session()`: вместо 10-секундного чтения паспорта выполняется короткая проба `F187` (`0.5 с`), после чего запускается частый опрос `0x757: 02 10 02` (интервал ~`15 мс`, до `30 с`) с корректной обработкой `7F 10 78` (`responsePending`) и очисткой дубликатов `50 02` перед `27 11/12`. Это позволяет поймать короткое стартовое окно `FBLv` при подаче питания `+12 В` и поднять штатным `.frf` даже радар, попавший в бутлуп после обрыва записи.
+- **Актуализация технической документации `docs/` (RU + EN):**
+  - Обновлена и дополнена полная инженерная документация в `docs/` (19 файлов на русском и английском): общая архитектура, адаптеры и RAM-мост `19 J533`, `17 FPK_E / Virtual Cockpit`, `17 Kombi VDD`, `09 BCM / J519`, `13 ACC Radar (MRR)` и `2B ELV / J764`.
+
+### 🇬🇧 What's New in `2.3.0-rc16` (since `2.3.0-rc15`)
+- **`13 ACC Radar` (MRR) — passively quiesce aborted SRAM stream driver before XCP cleanup ([PR #232](https://github.com/perkthefox/mqb_contitool/pull/232)):**
+  - When an SRAM stream upload (`_stream_on_ready`) aborts while the ECU driver is still executing, `finally:` cleanup now passively awaits the XCP `0xFF/0xFE` exit DTO (`_quiesce_aborted_sram_stream`, up to `6 s`) before issuing `SET_MTA (0xF6)` to restore SRAM, preventing `SET_MTA` frames from being consumed as stream payload and breaking cleanup.
+  - Follow-up hardening: `_stream_left_ecu_active` is only armed after sending `XCP SYNCH (FC 00)`, `_quiesce_aborted_sram_stream()` exits immediately on `bus.spent`, and `cleanup_steps` also quiesce active streams on `BaseException`.
+- **`13 ACC Radar` (MRR) — rapid `FBLv` boot-window `10 02` recovery (`recovery_mode=True`):**
+  - Added `_enter_mrr_fblv_recovery_session()` to `can_mrr_flash_frf(..., recovery_mode=True)`: skips multi-second passport polling after a fast `0.5 s` `F187` probe and polls `0x757: 02 10 02` rapidly (`~15 ms` cadence, up to `30 s`), properly waiting on `7F 10 78` (`responsePending`) and draining duplicate `50 02` responses before `27 11/12`. This reliably catches the brief power-on `FBLv` window on boot-looping radars so they can be recovered with a stock `.frf`.
+- **Technical documentation refresh (`docs/`, RU + EN):**
+  - Added and updated full bilingual engineering docs across `docs/` (19 files covering architecture/transports/`J533` RAM-bridge, `17 FPK_E`, `17 Kombi VDD`, `09 BCM`, `13 ACC Radar`, and `2B ELV`).
+
+### 🙏 Благодарности / Special Thanks
+- **[@HKWOORKS](https://github.com/HKWOORKS)** — за срочный PR [#232](https://github.com/perkthefox/mqb_contitool/pull/232) с фиксом пассивного завершения прерванного SRAM-драйвера `13 ACC Radar` и детальный разбор проблемы / for the urgent PR #232 fix passively quiescing aborted SRAM stream drivers on `13 ACC Radar` and thorough root-cause analysis.
+
+## 2.3.0-rc15 — 2026-12-03
+
+> [!WARNING]
+> **🇷🇺 Релиз-кандидат `2.3.0-rc15` — тестовая сборка ветки `2.3.0`, не основной релиз.**
+> Для повседневной работы со шлюзом `19 J533` оставайтесь на стабильном **[`v2.2.1a`](https://github.com/perkthefox/mqb_contitool/releases/latest)**. Все изменения ветки `2.3.0` и чеклист обкатки отслеживаются в **[PR #58](https://github.com/perkthefox/mqb_contitool/pull/58)**.
+>
+> **🇬🇧 Release Candidate `2.3.0-rc15` — preview build of the `2.3.0` branch, not the stable release.**
+> For daily `19 J533` gateway work, stay on stable **[`v2.2.1a`](https://github.com/perkthefox/mqb_contitool/releases/latest)**. Full `2.3.0` tracking and stabilization checklist live in **[PR #58](https://github.com/perkthefox/mqb_contitool/pull/58)**.
+
+### 🇷🇺 Что нового в `2.3.0-rc15` (поверх `2.3.0-rc14`)
+- **`13 ACC Radar` Gen 2 (`MPC5675K`: `0682`, `X720`, `0771`, `0780`) — устранена ошибка `READY mismatch: got (0x4006022C, …)` ([issues #225](https://github.com/perkthefox/mqb_contitool/issues/225), [#230](https://github.com/perkthefox/mqb_contitool/issues/230)) и стабилизирована прошивка ([PR #221](https://github.com/perkthefox/mqb_contitool/pull/221), [issues #216](https://github.com/perkthefox/mqb_contitool/issues/216), [#220](https://github.com/perkthefox/mqb_contitool/issues/220)):**
+  - Исправлена ошибка PowerPC EABI в `mrr_build_fast_write_ram_driver()`: регистр `r6` (`dst_addr`) ранее сохранялся в слот возврата вызываемой функции `[r1 + 0x04]`, который немедленно затирался адресом возврата `0x4006022C` при первом же вызове `bl sbc_wd_poll` — при любом USB-UART джиттере на повторе пакета драйвер возвращал `READY (0x4006022C, …)`. Кадр стека увеличен `0x30 → 0x40`, сохранение `r6` перенесено в `[r1 + 0x10]`, увеличен таймаут ожидания кадра `wait_rx` (`0x00080000 → 0x00200000`).
+  - Включена стабилизация прошивки Gen 2 и сброса счётчика CP (`AuthSuccess` с явным `trigger=0`, защищённое восстановление всех SRAM-состояний в `finally`, корректная обработка `restore_stock=True` при `0x03DE == 0`, обрыв опроса при `bus.spent`).
+- **`13 ACC Radar` — многократное ускорение чтения и верификации прошивки (вместо ~15–20 минут):**
+  - Включено быстрое чтение `0x77E` (`fast_read_ram_driver`, ~25 KiB/s) на Gen 2 (`TLB1[0x04]`) с автоматическим откатом на `SHORT_UPLOAD` на первом чанке при недоступности `0x77E` (только после успешного восстановления SRAM).
+  - Драйвер быстрого чтения размещён по отдельному адресу (`0x40061800` Gen 2 / `0x40038800` Gen 1), чтобы исключить попадание устаревших строк Harvard L1 I-cache MPC5674K/5675K при последующей загрузке `fast_write_ram_driver`, а в SRAM-дампах аккуратно восстанавливаются пре-хуковые байты (`synch_slot`, `ctrl_addr`, `drv_addr`).
+  - При недоступности быстрого чтения (`VAS 6154` / `D-PDU` или fallback) пост-верификация прошитых секторов выполняется через `XCP BUILD_CHECKSUM` (блоки по 1 KiB) + точечное чтение изменённых байт (`SHORT_UPLOAD`), вместо многоминутного побайтового чтения целых секторов.
+- **`13 ACC Radar` Gen 2 — исправление отчёта `DID 0x3C00` для `0682`, `X720`, `0771` ([PR #226](https://github.com/perkthefox/mqb_contitool/pull/226)):**
+  - Исправлены адреса всех трёх колбэков `DID 0x3C00` (`cond_pa`, `len_pa`, `data_pa`) для `0682`, `X720` и `0771` (в `rc14` стабы попадали в `DID 0x3C01`).
+  - Добавлено автоматическое обнаружение и лечение радаров, прошитых `rc14` (`legacy_3c01_detected` → статус `partial`, при повторной активации или откате все три колбэка `0x3C01` возвращаются в сток в отдельном списке `legacy_healed` с сохранением каноничных `22` точек).
+- **`13 ACC Radar` VW372 (`5Q0 907 572 D/K`, ПО `0304` и др., [issues #218](https://github.com/perkthefox/mqb_contitool/issues/218), [#229](https://github.com/perkthefox/mqb_contitool/issues/229)):**
+  - Исправлено сопоставление ASAM/ODX (`EV_ACCMRRBOSCHVW372` и `EV_ACCBOSCHVW372`) для выбора логина `20976` вместо `24085` при активации `XcpGate` (`DID 0x0902 = 0x08`) и блокировка лишней попытки `10 4F`, предотвращающая `NRC 0x35/0x36/0x37`.
+- **`CAN Hacker`, `17 FPK_E / AID` и `19 J533` RAM-мост ([PR #210](https://github.com/perkthefox/mqb_contitool/pull/210), [PR #226](https://github.com/perkthefox/mqb_contitool/pull/226), [issues #191](https://github.com/perkthefox/mqb_contitool/issues/191), [#212](https://github.com/perkthefox/mqb_contitool/issues/212), [#222](https://github.com/perkthefox/mqb_contitool/issues/222)):**
+  - **CAN Hacker:** корректный разбор короткого заголовка `BUS_ERROR` (`dsize == 4`), строгий парсинг `CMD_NOP` (`00 00 00 00`) и валидация `CMD_MESSAGE` (`20..84` Б), очистка базового ресурса при сбое открытия порта, 3-кратный повтор идемпотентной команды включения терминатора `CHANNEL_CONFIG` в `set_terminator()`.
+  - **`19 J533` RAM-мост:** добавлена задержка стабилизации трансиверов (`WAIT_TRCV_SETTLE`) в RH850-апплете моста и корректный импульс пробуждения `0x3C0` с валидным `CRC8H2F` + `0x1B000010` NM.
+  - **`17 FPK_E / AID`:** единый потокобезопасный счётчик `KL15` с валидным `CRC8H2F` (включая `set_kl15(False)`), учёт `via_gateway` при пробуждении `10 03` и остановка keepalive при `bus.spent`.
+- **`09 BCM` — автоматическое сохранение полных отчётов сессии и усиление приватности ([issue #215](https://github.com/perkthefox/mqb_contitool/issues/215)):**
+  - Все чтения `09 BCM` автоматически и атомарно (`os.replace`) сохраняют `bcm_report.txt` и `bcm_report.json` в `<out_root>/<PN>_<FAZIT>/dumps/...` с полным нескрытым `K_ffb` (32 hex), `IKA`, `GFA`, статусом CP (`0x03DE`, `0x0440`) и всеми FFB KeyID (`BE/LE`, счётчики, `Sync`, `Status`), сохраняя маскировку в консольных логах. Добавлены `--output-dir` в CLI `bcm`, сохранение частичного отчёта при сбое после `2E 00BE`, санитизация путей (включая зарезервированные имена Windows) и устойчивость к `OSError`.
+  - **Приватность Problem Report:** файлы `bcm_report.txt` и `bcm_report.json` добавлены в список секретных файлов (никогда не попадают в архив проблемы при `dumps=None`), а `mask_ids()` расширен на `active_ika_hex`, `new_gfa_hex`, `pdu_80_01_hex`, `pdu_80_02_hex` и формат `IKA (<32 hex>)`.
+
+### 🇬🇧 What's New in `2.3.0-rc15` (since `2.3.0-rc14`)
+- **`13 ACC Radar` Gen 2 (`MPC5675K`: `0682`, `X720`, `0771`, `0780`) — fixed `READY mismatch: got (0x4006022C, …)` ([issues #225](https://github.com/perkthefox/mqb_contitool/issues/225), [#230](https://github.com/perkthefox/mqb_contitool/issues/230)) and hardened Gen 2 flashing ([PR #221](https://github.com/perkthefox/mqb_contitool/pull/221), [issues #216](https://github.com/perkthefox/mqb_contitool/issues/216), [#220](https://github.com/perkthefox/mqb_contitool/issues/220)):**
+  - Fixed a PowerPC EABI stack-frame bug in `mrr_build_fast_write_ram_driver()`: `r6` (`dst_addr`) was saved in the callee LR save slot `[r1 + 0x04]` and immediately overwritten with return address `0x4006022C` by `bl sbc_wd_poll`, causing any USB-UART jitter retry to emit `READY (0x4006022C, …)`. Expanded stack frame `0x30 → 0x40`, moved saved `r6` to `[r1 + 0x10]`, and raised `wait_rx` per-frame timeout (`0x00080000 → 0x00200000`).
+  - Stabilized Gen 2 flashing and live CP counter reset (`AuthSuccess` with explicit `trigger=0`, independent guarded `finally` SRAM restores, `restore_stock=True` handling when `0x03DE == 0`, immediate abort on `bus.spent`).
+- **`13 ACC Radar` — major readout and post-flash verification speedup (cutting ~15–20 min jobs dramatically):**
+  - Enabled `0x77E` fast-read (`fast_read_ram_driver`, ~25 KiB/s) on Gen 2 (`TLB1[0x04]`) with automatic first-chunk fallback to `SHORT_UPLOAD` when `0x77E` is unavailable (only when SRAM cleanup succeeds).
+  - Placed `fast_read_ram_driver` at a disjoint SRAM address (`0x40061800` Gen 2 / `0x40038800` Gen 1) to prevent stale MPC5674K/5675K Harvard L1 I-cache lines when `fast_write_ram_driver` is uploaded next, and spliced pre-hook SRAM bytes (`synch_slot`, `ctrl_addr`, `drv_addr`) cleanly back into dumps.
+  - Switched post-flash verification to `XCP BUILD_CHECKSUM` (1 KiB blocks) + changed-byte `SHORT_UPLOAD` spot-readback whenever fast-read is unavailable (`VAS 6154` / `D-PDU` or fallback).
+- **`13 ACC Radar` Gen 2 — fixed `DID 0x3C00` reporting callbacks for `0682`, `X720`, `0771` ([PR #226](https://github.com/perkthefox/mqb_contitool/pull/226)):**
+  - Corrected all three `DID 0x3C00` callbacks (`cond_pa`, `len_pa`, `data_pa`) for `0682`, `X720`, and `0771` (`rc14` wrote stubs into `DID 0x3C01`).
+  - Added automatic detection and healing of radars flashed with `rc14` (`legacy_3c01_detected` → `partial` state; re-activating or restoring stock reverts all three `0x3C01` callbacks to stock under a separate `legacy_healed` list while keeping canonical `total_points == 22`).
+- **`13 ACC Radar` VW372 (`5Q0 907 572 D/K`, SW `0304`, etc., [issues #218](https://github.com/perkthefox/mqb_contitool/issues/218), [#229](https://github.com/perkthefox/mqb_contitool/issues/229)):**
+  - Fixed ASAM/ODX matching (`EV_ACCMRRBOSCHVW372` and `EV_ACCBOSCHVW372`) to select Login `20976` instead of `24085` for `XcpGate` (`DID 0x0902 = 0x08`) and blocked unnecessary `10 4F` fallback attempts that burned SecurityAccess retries (`NRC 0x35/0x36/0x37`).
+- **`CAN Hacker`, `17 FPK_E / AID` & `19 J533` RAM-Bridge ([PR #210](https://github.com/perkthefox/mqb_contitool/pull/210), [PR #226](https://github.com/perkthefox/mqb_contitool/pull/226), [issues #191](https://github.com/perkthefox/mqb_contitool/issues/191), [#212](https://github.com/perkthefox/mqb_contitool/issues/212), [#222](https://github.com/perkthefox/mqb_contitool/issues/222)):**
+  - **CAN Hacker:** fixed short-header `BUS_ERROR` parsing (`dsize == 4`), strict `CMD_NOP` (`00 00 00 00`) & `CMD_MESSAGE` (`20..84` B) framing, proper base cleanup on serial open failure, and 3-attempt retry on idempotent `CHANNEL_CONFIG` in `set_terminator()`.
+  - **`19 J533` RAM-Bridge:** added transceiver settle delay (`WAIT_TRCV_SETTLE`) in the RH850 bridge applet and valid `CRC8H2F` rolling `0x3C0` + `0x1B000010` NM wake pulses.
+  - **`17 FPK_E / AID`:** shared thread-safe `KL15` counter with valid `CRC8H2F` (including `set_kl15(False)`), `via_gateway` wake retry guard, and immediate keepalive exit on `bus.spent`.
+- **`09 BCM` — automatic full session report logging & privacy hardening ([issue #215](https://github.com/perkthefox/mqb_contitool/issues/215)):**
+  - All `09 BCM` operations now atomically (`os.replace`) write `bcm_report.txt` and `bcm_report.json` under `<out_root>/<PN>_<FAZIT>/dumps/...` with full unmasked `K_ffb` (32 hex), `IKA`, `GFA`, CP status (`0x03DE`, `0x0440`), and all FFB KeyIDs (`BE/LE`, counters, `Sync`, `Status`) while keeping console logs masked. Added CLI `--output-dir`, partial report persistence on failure after `2E 00BE`, safe path sanitization (including Windows reserved names), and `OSError` resilience.
+  - **Problem Report privacy:** excluded `bcm_report.txt` and `bcm_report.json` from Problem Report ZIPs when `dumps=None`, and expanded `mask_ids()` for `active_ika_hex`, `new_gfa_hex`, `pdu_80_01_hex`, `pdu_80_02_hex`, and `IKA (<32 hex>)`.
+
+### 🙏 Благодарности / Special Thanks
+Огромное спасибо всем, кто помогал с кодом, тестами на реальных блоках, логами и баг-репортами для этого релиза / Huge thanks to everyone who contributed code, real-hardware tests, logs, and bug reports for this release:
+- **[@zakklmv](https://github.com/zakklmv)** — за пул-реквесты [#210](https://github.com/perkthefox/mqb_contitool/pull/210), [#221](https://github.com/perkthefox/mqb_contitool/pull/221), [#226](https://github.com/perkthefox/mqb_contitool/pull/226) и стендовую отладку `CAN Hacker` и `5Q0907572P (0682)` / for PRs #210, #221, #226 and bench testing on `CAN Hacker` & `5Q0907572P (0682)`
+- **[@sanja8323](https://github.com/sanja8323)** ([#225](https://github.com/perkthefox/mqb_contitool/issues/225)) и **[@HKWOORKS](https://github.com/HKWOORKS)** ([#230](https://github.com/perkthefox/mqb_contitool/issues/230)) — за детальные отчёты, позволившие поймать баг `0x4006022C` в RAM-драйвере Gen 2 / for detailed logs that nailed the `0x4006022C` Gen 2 RAM driver bug
+- **[@alvigde-ui](https://github.com/alvigde-ui)** ([#191](https://github.com/perkthefox/mqb_contitool/issues/191), [#216](https://github.com/perkthefox/mqb_contitool/issues/216), [#218](https://github.com/perkthefox/mqb_contitool/issues/218)), **[@mirekdusak-sketch](https://github.com/mirekdusak-sketch)** ([#220](https://github.com/perkthefox/mqb_contitool/issues/220)) и **[@anarezhnev-droid](https://github.com/anarezhnev-droid)** ([#229](https://github.com/perkthefox/mqb_contitool/issues/229)) — за отчёты по `13 ACC Radar` (Gen 2 flash & VW372 Login `20976`) и `FPK_E`
+- **[@UncleStark](https://github.com/UncleStark)** ([#222](https://github.com/perkthefox/mqb_contitool/issues/222)) и **[@rostifaner](https://github.com/rostifaner)** ([#212](https://github.com/perkthefox/mqb_contitool/issues/212)) — за логи работы через RAM-мост `19 J533`
+- **[@Cloudmania4](https://github.com/Cloudmania4)** ([#215](https://github.com/perkthefox/mqb_contitool/issues/215)) — за идею и требования к полному автоматическому логированию `09 BCM`
+
+## 2.3.0-rc14 — 2026-12-03
+
+> [!WARNING]
+> **🇷🇺 Релиз-кандидат `2.3.0-rc14` — тестовая сборка ветки `2.3.0`, не основной релиз.**
+> Для повседневной работы со шлюзом `19 J533` оставайтесь на стабильном **[`v2.2.1a`](https://github.com/perkthefox/mqb_contitool/releases/latest)**. Все изменения ветки `2.3.0` и чеклист обкатки отслеживаются в **[PR #58](https://github.com/perkthefox/mqb_contitool/pull/58)**.
+>
+> **🇬🇧 Release Candidate `2.3.0-rc14` — preview build of the `2.3.0` branch, not the stable release.**
+> For daily `19 J533` gateway work, stay on stable **[`v2.2.1a`](https://github.com/perkthefox/mqb_contitool/releases/latest)**. Full `2.3.0` tracking and stabilization checklist live in **[PR #58](https://github.com/perkthefox/mqb_contitool/pull/58)**.
+
+### 🇷🇺 Что нового в `2.3.0-rc14` (поверх `2.3.0-rc13`)
+- **`13 ACC Radar` Gen 2 (`MPC5675K`: `0682`, `X720`, `0771`, `0780`, [issues #201](https://github.com/perkthefox/mqb_contitool/issues/201), [#202](https://github.com/perkthefox/mqb_contitool/issues/202), [#209](https://github.com/perkthefox/mqb_contitool/issues/209), [#211](https://github.com/perkthefox/mqb_contitool/issues/211)) — устранена корневая причина перезагрузки ЭБУ (таймаута `XCP DTO` на `f006…`) при загрузке RAM-драйвера прошивки:**
+  - Прежняя рабочая область Gen 2 в `TLB1[0x15]` (`0x40057000`, `0x40057100`, `0x40058000`, `0x4005A800`) перекрывала активный 40-элементный массив радарных треков в SRAM (`0x40053410..0x4005FE8B`), и перезапись указателя под-объекта элемента (`+0x34C`, маркер `0x80000000`) вызывала мгновенное исключение и сброс радара по CAN при любом адаптере (`SLCAN`, `CANable`, `CAN Hacker`, `VAS 6154A`).
+  - Рабочая область всех профилей Gen 2 перенесена в проверенную свободную 8-КиБ страницу **`TLB1[0x04]` (`0x40060000..0x40061FFF`, `tsz=0x03`, нулевые ссылки в прошивках `0682 / X720 / 0771 / 0780`)**: блок управления `0x40060000`, драйвер быстрой записи `0x40060100`, буфер 64-байтного батча `0x40060700` (параметризованный `stage_buffer_addr` вместо `0x40058000`), драйвер прошивки сектора `0x40060800`, маркер MMU-хука `0x40068C08` (внутри неиспользуемой `TLB1[0x08]`).
+  - В `xcp_flash_write_sectors()` изменён порядок загрузки и восстановления буферов в SRAM: `flash_drv_low` (`0x4007C000`) теперь записывается последним непосредственно перед запуском драйвера сектора и восстанавливается первым в блоке `finally`, сокращая окно перекрытия области KS/NvM.
+
+### 🇬🇧 What's New in `2.3.0-rc14` (since `2.3.0-rc13`)
+- **`13 ACC Radar` Gen 2 (`MPC5675K`: `0682`, `X720`, `0771`, `0780`, [issues #201](https://github.com/perkthefox/mqb_contitool/issues/201), [#202](https://github.com/perkthefox/mqb_contitool/issues/202), [#209](https://github.com/perkthefox/mqb_contitool/issues/209), [#211](https://github.com/perkthefox/mqb_contitool/issues/211)) — fixed the root cause of ECU resets (`Timed out waiting for XCP DTO` on `f006…`) during flash RAM driver upload:**
+  - The previous Gen 2 workspace in `TLB1[0x15]` (`0x40057000`, `0x40057100`, `0x40058000`, `0x4005A800`) overlapped the live 40-element radar track array in SRAM (`0x40053410..0x4005FE8B`); overwriting an element's `+0x34C` sub-object pointer (`0x80000000` sentinel) triggered an immediate exception and ECU reboot across all adapter types (`SLCAN`, `CANable`, `CAN Hacker`, `VAS 6154A`).
+  - Relocated all Gen 2 profiles into the verified unused 8 KiB **`TLB1[0x04]` (`0x40060000..0x40061FFF`, `tsz=0x03`, zero code/data references across `0682 / X720 / 0771 / 0780`)**: control block `0x40060000`, fast-write RAM driver `0x40060100`, parameterized 64-byte staging buffer `0x40060700` (replacing `0x40058000`), flash sector driver `0x40060800`, and MMU hook sentinel `0x40068C08` (inside unused `TLB1[0x08]`).
+  - Reordered SRAM upload/restore in `xcp_flash_write_sectors()` so `flash_drv_low` (`0x4007C000`) is written last immediately before launching the sector driver and restored first in `finally`, minimizing the KS/NvM SRAM overlap window.
+
+## 2.3.0-rc13 — 2026-12-02
+
+> [!WARNING]
+> **🇷🇺 Релиз-кандидат `2.3.0-rc13` — тестовая сборка ветки `2.3.0`, не основной релиз.**
+> Для повседневной работы со шлюзом `19 J533` оставайтесь на стабильном **[`v2.2.1a`](https://github.com/perkthefox/mqb_contitool/releases/latest)**. Все изменения ветки `2.3.0` и чеклист обкатки отслеживаются в **[PR #58](https://github.com/perkthefox/mqb_contitool/pull/58)**.
+>
+> **🇬🇧 Release Candidate `2.3.0-rc13` — preview build of the `2.3.0` branch, not the stable release.**
+> For daily `19 J533` gateway work, stay on stable **[`v2.2.1a`](https://github.com/perkthefox/mqb_contitool/releases/latest)**. Full `2.3.0` tracking and stabilization checklist live in **[PR #58](https://github.com/perkthefox/mqb_contitool/pull/58)**.
+
+### 🇷🇺 Что нового в `2.3.0-rc13` (поверх `2.3.0-rc12`)
+- **`2B ELV / J764` (`3Q0 905 861`, ПО `0032`) — чтение 2-байтного партнёрского `IDp` (MAC ELV) по CAN (`WFS5 0x01B 'casc' → 0x01A Type 3`) на блоках с нестандартным `seed10` (`37/47 CRC`):**
+  - Добавлена функция `can_elv_read_idp()` и внутренний протокол `_recover_idp_via_wfs5_casc()` с обязательной проверкой по двум независимым случайным челленджам (`R1 != R2`, вероятность ложного срабатывания `2^-48`), работающий как на прямом Komfort CAN, так и через RAM-мост `J533` (`ch0`), включая адаптеры `VAS 6154 / VNCI 6154A` (пара `(0x01B, 0x01A)` добавлена в `PRIME_PAIRS` D-PDU).
+  - **Режим без записи (read-only):** если в `can_elv_read_dflash()` (или GUI при открытой панели `17 FPK_E / Kombi`) известен `IDac` приборной панели, привязанной к ELV, программа автоматически считывает и подтверждает `IDp` + `IDac` по `0x01B/0x01A` при закрытом ригеле (`0x5A`) с нулём записей в ЭБУ и нулём счётчиков ошибок, сохраняя `wfs5_idp_recovery` в `elv_report.json`.
+  - **Режим для неизвестного `IDac` / сброшенной привязки (`0x00`):** в `can_elv_read_idp(..., allow_reset_idac=True)` перед любым сбросом `2E 02E1` выполняется read-only preflight `0x01B` (гарантирует отмену до записей при открытом ригеле `0xC3` или отсутствии связи), затем выполняется 2-шаговое обучение + проверочный челлендж и автоматический возврат `IDac` в автообучение (`0x00`) в блоке `finally`.
+  - В `can_elv_adapt()` и `can_elv_reset_idac()` на блоках `37/47` с закрытым ригелем (`0x5A`) добавлено автоматическое считывание `IDp` по `0x01B/0x01A` с сохранением состояния `IDac = 0x00`.
+  - **GUI и CLI:** добавлены диалог `ElvReadIdpDialog` и кнопка **«Считать IDp…»** на экране `2B ELV`, отображение подтверждённого `IDp` (`2 B · WFS5`, сводка в боковой панели, сравнение с `17 FPK_E` и сохранение при открытии `elv_report.json`), а также CLI-команда `contitool elv read-idp` и флаги `--cluster-idac` / `--reset-idac`.
+- **`13 ACC Radar` (`5Q0 907 572 R` ПО `0771`, [issue #202](https://github.com/perkthefox/mqb_contitool/issues/202) & `5Q0 907 572 K`):**
+  - В `xcp_write_ram_unchecked()` / `xcp_write_ram()` добавлены безопасные повторы (`retries=3`) с очисткой приёмной очереди и обязательной ресинхронизацией адреса `XCP SET_MTA (0xF6)` перед повтором `XCP DOWNLOAD (0xF0)` — устраняет обрыв загрузки RAM-драйвера при единичных потерях/задержках XCP DTO без сдвига MTA.
+  - В `xcp_configure_sram_exec()` добавлено сохранение и немедленное восстановление `xcp_r3_arg_state` в блоке `finally` (одновременно с восстановлением указателя и маркера `TLB1[0x15]`) как при успешном выполнении, так и при таймауте `XCP SYNCH (0xFC)`.
+  - В `mrr_support_info()` добавлен префикс ASAM/ODX `EV_ACCMRRBoschVW372` (фикс классификации радаров Bosch `5Q0 907 572 K` для XCP-чтения и диагностики).
+- **`17 Kombi VDD` (`5E0 920 861 B`, Škoda Octavia III, ПО `2210`):**
+  - Добавлен подтверждённый профиль `SW 2210` (`0xFEDD2878` / `0xFEDC8B0C` / `nvm_block_delta=-1`) и таблица `EEL_KOMBI_2210_IDS` (`130` блоков, `8 321` Б).
+  - Добавлена поддержка 64 КБ формата дампов программатора V850 (`4 Б` данные + `4 Б` статус-маска пустых слов) и разбор заголовков `EEL T05` со счётчиком стираний в `hdr[5]` (`is_kombi_dflash`, `normalize_kombi_dflash_input`, `unpack_kombi_physical_dflash`).
+- **`09 BCM` — обработка `7F 80 02 35` (`NRC 0x35 invalidKey`) при адаптации радиоключей FFB:**
+  - При несовпадении переданного GFA с фактическим GFA внутри `09 BCM` функция `can_bcm_adapt_ffb()` автоматически считывает реальный GFA из BCM по XCP и повторяет `80 01 + 80 02` (`gfa_source="bcm_xcp_fallback"`), а если авточтение невозможно — выводит понятную двуязычную ошибку с причиной и рекомендациями.
+  - В GUI (`BcmScreen`) ключ GFA открытой панели `17` больше не подставляется автоматически в поле GFA `09 BCM`, если в BCM активна защита компонентов (`cp_active`).
+- **`17 FPK_E / AID` ([issue #196](https://github.com/perkthefox/mqb_contitool/issues/196)):**
+  - Исправлены подписи `target_label` профилей `5400` (`83A920700D`) и `4320` (`83A920700B / 83A920800B`).
+
+### 🇬🇧 What's New in `2.3.0-rc13` (since `2.3.0-rc12`)
+- **`2B ELV / J764` (`3Q0 905 861`, SW `0032`) — recover 2-byte partner `IDp` (ELV MAC) over CAN (`WFS5 0x01B 'casc' → 0x01A Type 3`) on custom-`seed10` (`37/47 CRC`) units:**
+  - Added `can_elv_read_idp()` and `_recover_idp_via_wfs5_casc()` requiring two independent random challenges (`R1 != R2`, `2^-48` false-positive bound), supporting both direct Komfort CAN and `J533 RAM-bridge ch0`, including `VAS 6154 / VNCI 6154A` primed D-PDU adapters (`(0x01B, 0x01A)` registered in `dpdu.PRIME_PAIRS`).
+  - **Strictly read-only mode:** when `cluster_idac` is supplied to `can_elv_read_dflash()` (or an open `17 FPK_E / Kombi` cluster is present in GUI), ContiTool automatically recovers and verifies `IDp` + `IDac` via `0x01B/0x01A` while the steering bolt is locked (`0x5A`) with zero ECU writes and zero error counters, persisting `wfs5_idp_recovery` in `elv_report.json`.
+  - **Unknown `IDac` / unlearned (`0x00`) mode:** `can_elv_read_idp(..., allow_reset_idac=True)` performs a read-only `0x01B` preflight before any `2E 02E1` reset (aborting before writes if the bolt is unlocked `0xC3` or unreachable), runs the 2-step learn + confirmation challenge, and restores `IDac` back to auto-learn (`0x00`) in `finally`.
+  - `can_elv_adapt()` and `can_elv_reset_idac()` automatically recover and return `idp_hex` on `37/47` locked (`0x5A`) units while leaving `IDac = 0x00`.
+  - **GUI & CLI:** added `ElvReadIdpDialog` and **“Read IDp…”** action on the `2B ELV` screen, `2 B · WFS5` badge/ledger/cluster comparison and `elv_report.json` reload support, plus `contitool elv read-idp` and `--cluster-idac` / `--reset-idac` flags.
+- **`13 ACC Radar` (`5Q0 907 572 R` SW `0771`, [issue #202](https://github.com/perkthefox/mqb_contitool/issues/202) & `5Q0 907 572 K`):**
+  - Added safe timeout retries (`retries=3`) with RX drain and mandatory `XCP SET_MTA (0xF6)` resynchronization in `xcp_write_ram_unchecked()` / `xcp_write_ram()` so a single dropped or delayed `XCP DOWNLOAD (0xF0)` DTO ACK never aborts RAM driver upload or shifts MTA.
+  - Updated `xcp_configure_sram_exec()` to save and immediately restore `xcp_r3_arg_state` inside `finally` (alongside the `TLB1[0x15]` pointer and sentinel) on both success and `XCP SYNCH (0xFC)` timeout.
+  - Added ASAM/ODX prefix `EV_ACCMRRBoschVW372` to `mrr_support_info()` so Bosch `5Q0 907 572 K` radars are classified as Bosch MRR for XCP reads and diagnostics.
+- **`17 Kombi VDD` (`5E0 920 861 B`, Škoda Octavia III, SW `2210`):**
+  - Added verified SW `2210` profile (`0xFEDD2878` / `0xFEDC8B0C` / `nvm_block_delta=-1`) and `EEL_KOMBI_2210_IDS` (`130` blocks, `8,321` B).
+  - Added 64 KiB V850 programmer interleaved dump support (`4 B` data + `4 B` blank-flag mask) and `EEL T05` virtual-block header parsing with erase counter in `hdr[5]` (`is_kombi_dflash`, `normalize_kombi_dflash_input`, `unpack_kombi_physical_dflash`).
+- **`09 BCM` — `7F 80 02 35` (`NRC 0x35 invalidKey`) handling during FFB key adaptation:**
+  - When a provided GFA key mismatches `09 BCM`'s stored GFA, `can_bcm_adapt_ffb()` now automatically reads the actual GFA from `09 BCM` via XCP and retries `80 01 + 80 02` (`gfa_source="bcm_xcp_fallback"`), or raises an actionable bilingual error if XCP fallback is unavailable.
+  - GUI (`BcmScreen`) no longer auto-fills cluster `17`'s GFA into the `09 BCM` GFA field while Component Protection (`cp_active`) is active on the BCM.
+- **`17 FPK_E / AID` ([issue #196](https://github.com/perkthefox/mqb_contitool/issues/196)):**
+  - Corrected `target_label` metadata for profiles `5400` (`83A920700D`) and `4320` (`83A920700B / 83A920800B`).
+
+## 2.3.0-rc12 — 2026-12-02
+
+> [!WARNING]
+> **🇷🇺 Релиз-кандидат `2.3.0-rc12` — тестовая сборка ветки `2.3.0`, не основной релиз.**
+> Для повседневной работы со шлюзом `19 J533` оставайтесь на стабильном **[`v2.2.1a`](https://github.com/perkthefox/mqb_contitool/releases/latest)**. Все изменения ветки `2.3.0` и чеклист обкатки отслеживаются в **[PR #58](https://github.com/perkthefox/mqb_contitool/pull/58)**.
+>
+> **🇬🇧 Release Candidate `2.3.0-rc12` — preview build of the `2.3.0` branch, not the stable release.**
+> For daily `19 J533` gateway work, stay on stable **[`v2.2.1a`](https://github.com/perkthefox/mqb_contitool/releases/latest)**. Full `2.3.0` tracking and stabilization checklist live in **[PR #58](https://github.com/perkthefox/mqb_contitool/pull/58)**.
+
+### 🇷🇺 Что нового в `2.3.0-rc12` (поверх `2.3.0-rc11`)
+- **`2B ELV / J764` (`3Q0 905 861`, ПО `0032`) — автоматическое чтение `K_5` в окне инициализации после `UDS 11 02` (`KeyOffOnReset`) на блоках с нестандартным `seed10` (`37/47 CRC`):**
+  - В `_try_recover_block34_from_ram()` добавлен 2-й этап после пассивной проверки `0xFFFFD4D5 / 0xFFFFD53D / 0xFFFFD5A5`: на блоках `SW 0032`, где рабочий буфер EEH Copy 0 (`0xFFFFD4D5`) в покое уже перезаписан Блоком 33, ContiTool выполняет штатный `UDS 11 02` (`KeyOffOnReset`, работает без SecurityAccess и при закрытом ригеле `0x5A`, при условии `RPM = 0, Speed = 0`) и читает 3 перекрывающихся 8-байтных фрагмента (`0xFFFFD4E5`, `0xFFFFD4EC`, `0xFFFFD4F3`) в окне инициализации EEH до перезаписи Блоком 33.
+  - Работает как на быстрых USB CAN-адаптерах (все 3 фрагмента за 1 сброс), так и на медленных каналах (`VAS 6154` / `J533 RAM-мост`, 1–3 сброса с фильтрацией запоздалых дублей и немедленной остановкой при NRC вроде `0x81`).
+  - Собранный ключ `K_5` принимается только после криптографической проверки живой подписью `22 02F9` (`AES-128` MAC). Подробная диагностика (`ram_recovery_diag`) сохраняется в `elv_report.json`.
+- **`2B ELV / J764` — поддержка PFLASH (`0x0003FC00..0x0003FFFF`) для расчёта индивидуального `seed10` и полной расшифровки `47/47`:**
+  - В `core/elv.py` добавлены `elv_is_pflash_bytes()` и `elv_extract_seed10_from_pflash()` (точная формула `FUN_ram_00018304` для полного 256 КБ PFLASH или 1 КБ сектора `0x3FC00..0x3FFFF`).
+  - В GUI ELV добавлена кнопка **«Загрузить PFLASH…»** (в шапке и в баннере `37/47`), а также автоматический подхват парного PFLASH из той же папки при открытии DFLASH / отчёта; выбранный `seed10` автоматически передаётся в офлайн- и онлайн-операции.
+  - В CLI добавлены флаги `--pflash` и `--seed10` для команд `elv inspect`, `virginize-dflash`, `adapt-dflash`, `read-dflash`, `adapt`, `virginize` и `reset-idac`.
+- **`2B ELV / J764` — исправление записи при `37/47` и живой счётчик `22 1108`:**
+  - В `_backup_and_resolve_current_k5()` исправлен отказ при `37/47`: если все 37 открытых блоков целостны, явно указанный `current_k5` больше не блокируется на этапе бэкапа (подтверждается по `22 02F9` перед записью), а при пустом `current_k5` автоматически запускается восстановление `K_5` через `11 02`. При повреждении открытых блоков сохраняется строгий fail-closed отказ.
+  - В `ELV_STATUS_DIDS` и `elv_decode_status_dids()` добавлено чтение живого UDS DID `0x1108` (`virgin_opens_left`), благодаря чему остаток пробных открытий отображается в GUI даже при нерасшифрованном Блоке 2 (`37/47`).
+
+### 🇬🇧 What's New in `2.3.0-rc12` (since `2.3.0-rc11`)
+- **`2B ELV / J764` (`3Q0 905 861`, SW `0032`) — automatic `K_5` recovery during the post-`UDS 11 02` (`KeyOffOnReset`) startup window on custom-`seed10` (`37/47 CRC`) units:**
+  - Extended `_try_recover_block34_from_ram()` with Stage 2 after the passive `0xFFFFD4D5 / 0xFFFFD53D / 0xFFFFD5A5` check: on SW `0032` units where the resting EEH Copy 0 buffer (`0xFFFFD4D5`) has already been overwritten by Block 33, ContiTool issues standard `UDS 11 02` (`KeyOffOnReset`, allowed without SecurityAccess even with the steering bolt locked `0x5A`, provided `RPM = 0, Speed = 0`) and captures 3 overlapping 8-byte chunks (`0xFFFFD4E5`, `0xFFFFD4EC`, `0xFFFFD4F3`) during the EEH startup window before Block 33 overwrites it.
+  - Works on both fast USB CAN adapters (all 3 chunks in 1 reset) and higher-latency links (`VAS 6154` / `J533 RAM-bridge`, 1–3 resets with duplicate-reply filtering and immediate abort on NRC such as `0x81`).
+  - Assembled `K_5` is accepted only after live `22 02F9` (`AES-128` MAC) verification. Structured diagnostics (`ram_recovery_diag`) are recorded in `elv_report.json`.
+- **`2B ELV / J764` — PFLASH (`0x0003FC00..0x0003FFFF`) `seed10` derivation for full `47/47` decryption:**
+  - Added `elv_is_pflash_bytes()` and `elv_extract_seed10_from_pflash()` in `core/elv.py` (exact `FUN_ram_00018304` derivation for full 256 KB PFLASH or standalone 1 KB `0x3FC00..0x3FFFF` sector dumps).
+  - Added a **“Load PFLASH…”** button in the ELV GUI (header and `37/47` callout) plus automatic sibling-PFLASH detection when opening DFLASH/report folders, propagating the active `seed10` to offline and online operations.
+  - Added `--pflash` and `--seed10` CLI flags across `elv inspect`, `virginize-dflash`, `adapt-dflash`, `read-dflash`, `adapt`, `virginize`, and `reset-idac`.
+- **`2B ELV / J764` — write-path fix on `37/47` units & live UDS `22 1108` counter:**
+  - Fixed `_backup_and_resolve_current_k5()` when only AES-encrypted EEH blocks fail CRC-32 (all 37 unencrypted blocks valid): an explicitly supplied `current_k5` is no longer aborted during pre-write backup (verified live via `22 02F9`), and omitted `current_k5` automatically runs `11 02` boot-window `K_5` recovery. Genuine corruption of unencrypted blocks remains strictly fail-closed.
+  - Added live UDS DID `0x1108` (`virgin_opens_left`) polling and GUI display fallback so remaining Virgin test unlocks show even when DFLASH Block 2 is undecrypted (`37/47`).
+
+## 2.3.0-rc11 — 2026-12-01
+
+> [!WARNING]
+> **🇷🇺 Релиз-кандидат `2.3.0-rc11` — тестовая сборка ветки `2.3.0`, не основной релиз.**
+> Для повседневной работы со шлюзом `19 J533` оставайтесь на стабильном **[`v2.2.1a`](https://github.com/perkthefox/mqb_contitool/releases/latest)**. Все изменения ветки `2.3.0` и чеклист обкатки отслеживаются в **[PR #58](https://github.com/perkthefox/mqb_contitool/pull/58)**.
+>
+> **🇬🇧 Release Candidate `2.3.0-rc11` — preview build of the `2.3.0` branch, not the stable release.**
+> For daily `19 J533` gateway work, stay on stable **[`v2.2.1a`](https://github.com/perkthefox/mqb_contitool/releases/latest)**. Full `2.3.0` tracking and stabilization checklist live in **[PR #58](https://github.com/perkthefox/mqb_contitool/pull/58)**.
+
+### 🇷🇺 Что нового в `2.3.0-rc11` (поверх `2.3.0-rc10`)
+- **`2B ELV / J764` (`3Q0 905 861`) — исправление ошибки `CRC 37/47` (автоопределение `seed10`, пассивное восстановление `K_5` из RAM и строгий fail-closed):**
+  - В `elv_parse_dflash()`, `elv_adapt_dflash()` и `elv_virginize_dflash()` добавлено автоматическое определение однородного `seed10` (`0xFF`, `0x00`, `0x55`, `0xAA` и все `0x00..0xFF`) для экземпляров ELV, у которых защищённая область PFLASH `0x0003FC00..0x0003FFFF` заполнена не стандартным байтом `0x17`, с сохранением определённого `seed10` при офлайн-сборке дампов.
+  - В `can_elv_read_dflash()` для `SW 0032` добавлена пассивная (read-only) попытка восстановления расшифрованного Блока 34 (`K_5`) из буферов EEH RAM (`0xFFFFD4D5`, `0xFFFFD53D`, `0xFFFFD5A5`) с обязательной двойной проверкой EEH CRC-32 и живой криптоподписи `22 02F9` (при сохранении честного счётчика `37/47` по DFLASH).
+  - Исправлен критический fail-closed баг в `core/elv.py`, `can/elv.py` и `gui/screens/elv.py`: при провале CRC-32 на зашифрованных блоках EEH (Блоки 2, 4, 5, 34 — характерные `37/47`) программа больше не подставляет искажённые байты в `K_5`, `IDp`, `IDac`, `Config`, счётчики Блока 2 и `virgin_opens_left`, не запускает заведомо ложную проверку `22 02F9` и не рисует зелёный статус `Ключ K_5: считан`. В интерфейсе и отчёте сохраняются достоверные UDS-данные (`VIN`, `02ED`, `02EE`), выводится понятное пояснение о нестандартном `seed10`, а ранее сохранённые `elv_report.json` очищаются при открытии.
+- **`2B ELV / J764` — чтение реальных 64 КБ дампов программатора Renesas V850:**
+  - Исправлен сканер `_scan_eeelib_pool()` для 64 КБ дампов программаторов (VVDI / Multiprog и т.п.), где маркер `0x00000000` выставлен только на заголовке записи, а маркер трейлера равен `0xFFFFFFFF` (при сохранении проверки битого трейлера на полных маркерах).
+- **`2B ELV / J764` — 8-байтный `0x3DC Gateway_71`, прекондиции `0x3C0` + `0x3DC` перед `2E 02E2` и код `0x03` условий загрузчика ([PR #197](https://github.com/perkthefox/mqb_contitool/pull/197)):**
+  - `ELV_GATEWAY_71_ENGINE_STOPPED` (`0x3DC`) расширен с 6 до 8 байт (`01 00 00 00 00 00 00 00`) по спецификации MQB `Gateway_73` (`DLC=8`).
+  - В `ElvCanLink` добавлен `send_02e2_preconditions()` — чередование `0x3C0` (`KL_S=0, KL_15=0`, rolling `BZ 0..3`) и 8-байтного `0x3DC` перед `2E 02E2` в `can_elv_adapt()` и `can_elv_virginize()` с адаптивным минимальным шагом `20 мс` между парами (без хвостовой паузы и без лишних задержек на `VAS 6154 / D-PDU`).
+  - В `_ELV_PRECONDITION_LABELS` добавлена расшифровка кода `0x03` (`обороты первичного вала КП не равны 0`).
+
+### 🇬🇧 What's New in `2.3.0-rc11` (since `2.3.0-rc10`)
+- **`2B ELV / J764` (`3Q0 905 861`) — fix `CRC 37/47` (`seed10` auto-detection, passive SW `0032` RAM `K_5` recovery & strict fail-closed handling):**
+  - Added automatic uniform single-byte `seed10` detection (`0xFF`, `0x00`, `0x55`, `0xAA`, and all `0x00..0xFF`) in `elv_parse_dflash()`, `elv_adapt_dflash()`, and `elv_virginize_dflash()` for ELV units whose protected PFLASH `0x0003FC00..0x0003FFFF` region is not padded with `0x17`, preserving the detected `seed10` during offline dump rebuilds.
+  - Added strictly read-only SW `0032` Block 34 (`K_5`) fallback in `can_elv_read_dflash()` probing EEH RAM scratch buffers (`0xFFFFD4D5`, `0xFFFFD53D`, `0xFFFFD5A5`) and accepting a key only after both EEH CRC-32 and live `22 02F9` MAC verification succeed (while keeping honest `37/47` DFLASH CRC counts).
+  - Fixed fail-closed decoding and UI presentation across `core/elv.py`, `can/elv.py`, and `gui/screens/elv.py`: when encrypted EEH blocks (Blocks 2, 4, 5, 34 — typical `37/47`) fail CRC-32, ContiTool no longer displays garbled bytes for `K_5`, `IDp`, `IDac`, `Config`, Block 2 counters, or `virgin_opens_left`, skips bogus `22 02F9` MAC verification, and never shows a green `Key K_5: read` badge. Valid live UDS fields (`VIN`, `02ED`, `02EE`) remain visible alongside an actionable `seed10` explanation, and legacy saved `elv_report.json` files are sanitized on load.
+- **`2B ELV / J764` — real 64 KB Renesas V850 programmer dump compatibility:**
+  - Fixed `_scan_eeelib_pool()` so genuine 64 KB programmer dumps (where only the record header slot carries `0x00000000` and trailer slots stay `0xFFFFFFFF`) parse cleanly at `47/47`, while keeping torn-trailer rejection on full-marker dumps.
+- **`2B ELV / J764` — 8-byte `0x3DC Gateway_71`, `0x3C0` + `0x3DC` `2E 02E2` preconditions & bootloader precondition `0x03` ([PR #197](https://github.com/perkthefox/mqb_contitool/pull/197)):**
+  - Extended `ELV_GATEWAY_71_ENGINE_STOPPED` (`0x3DC`) from 6 bytes to 8 bytes (`01 00 00 00 00 00 00 00`) matching MQB `Gateway_73` `DLC=8`.
+  - Added `ElvCanLink.send_02e2_preconditions()` interleaving `0x3C0` (`KL_S=0, KL_15=0`, rolling `BZ 0..3`) and 8-byte `0x3DC` before `2E 02E2` in `can_elv_adapt()` and `can_elv_virginize()` with adaptive `20 ms` minimum pair spacing (zero trailing wait and zero extra delay on `VAS 6154 / D-PDU`).
+  - Added bootloader precondition `0x03` (`transmission input speed not zero`) to `_ELV_PRECONDITION_LABELS`.
+
+## 2.3.0-rc10 — 2026-12-01
+
+> [!WARNING]
+> **🇷🇺 Релиз-кандидат `2.3.0-rc10` — тестовая сборка ветки `2.3.0`, не основной релиз.**
+> Для повседневной работы со шлюзом `19 J533` оставайтесь на стабильном **[`v2.2.1a`](https://github.com/perkthefox/mqb_contitool/releases/latest)**. Все изменения ветки `2.3.0` и чеклист обкатки отслеживаются в **[PR #58](https://github.com/perkthefox/mqb_contitool/pull/58)**.
+>
+> **🇬🇧 Release Candidate `2.3.0-rc10` — preview build of the `2.3.0` branch, not the stable release.**
+> For daily `19 J533` gateway work, stay on stable **[`v2.2.1a`](https://github.com/perkthefox/mqb_contitool/releases/latest)**. Full `2.3.0` tracking and stabilization checklist live in **[PR #58](https://github.com/perkthefox/mqb_contitool/pull/58)**.
+
+### 🇷🇺 Что нового в `2.3.0-rc10` (поверх `2.3.0-rc9`)
+- **Адаптер `CAN Hacker 3.x` (`canhacker.ru`) со встроенным терминатором `120 Ом` ([PR #104](https://github.com/perkthefox/mqb_contitool/pull/104)):**
+  - Добавлен нативный транспорт `CanHackerBus` (`python-can` `BusABC`, бинарный протокол `CarBUS Analyzer` по `pyserial`, 11/29-битные кадры, пакетная отправка `send_batch`, ресинхронизация потока и персистентные настройки канала/терминатора в `contitool_runs/canhacker.json`).
+  - Подключён во все нативные и мостовые списки интерфейсов (`J533`, `FPK_E`, `Kombi VDD`, `BCM`, `MRR`, `ELV`, `J533 RAM-мост`).
+  - Автоопределение по имени (`CAN Hacker` / `CarBUS`); для безымянных `STM32 VCP (0483:5740)` в списке адаптеров предлагаются оба протокола (`SLCAN` и `CAN Hacker`), не ломая существующие `STM32 CANable`.
+  - В CLI добавлены `contitool canhacker info --port COMx` и `contitool canhacker terminator --port COMx --on|--off [-c N]`; в GUI-окне подключения добавлен переключатель встроенного терминатора `120 Ом` (с возможностью работы и при выключенном встроенном терминаторе в авто или с внешним резистором).
+- **`2B ELV / J764` (`3Q0 905 861` SW `0032`) — поддержание `0x3DC Gateway_71` во время `UDS 2E 02E2` на `VAS 6154 / D-PDU` ([#194](https://github.com/perkthefox/mqb_contitool/issues/194)):**
+  - Прошивка `3Q0 905 861` SW `0032` проверяет актуальность кадра `0x3DC Gateway_71` с жёстким таймаутом `75 мс` (`15 × 5 мс`). На адаптерах `VAS 6154 / D-PDU RawMode` многокадровая передача `2E 02E2` (`FF + FC + 7 CF`) может занимать ~`100 мс`, из-за чего таймаут `0x3DC` истекал до сборки запроса (`NRC 0x22 conditionsNotCorrect`).
+  - Добавлено однопоточное обновление `0x3DC Gateway_71` прямо во время передачи `2E 02E2` (сразу после получения `FlowControl` и каждые `≥25 мс` между `ConsecutiveFrame`) в `can_elv_virginize()` и `can_elv_adapt()`.
+- **`2B ELV / J764` — надёжное NM-пробуждение на стенде, разрешение пробуждения на `D-PDU RawMode` и 29-битный fallback при сканировании ([#195](https://github.com/perkthefox/mqb_contitool/issues/195)):**
+  - В `_can_send_direct_wake()` разрешена отправка прямых кадров пробуждения на `D-PDU RawMode` с открытым каналом `h_tx`, даже пока от спящего ЭБУ ещё не пришёл первый кадр (`_raw_prime_unproven=True`).
+  - Ожидание после отправки NM-пробуждения `0x1B000010` увеличено с `45 мс` (`3 × 15 мс`) до `~240–260 мс` с ранним выходом по приходу живых кадров ELV (`0x1B000031`, `0x17F00031`, `0x0656`) + паузой стабилизации `30 мс` (перекрывает реальное время пробуждения `85–148 мс`).
+  - В опрос `2B ELV` при сканировании шины, идентификации и работе с DTC добавлен fallback на 29-битный UDS `0x17FC0231 → 0x17FE0231`, если 11-битный `0x731 → 0x79B` не ответил после пробуждения.
+- **`13 ACC Radar (MRR)` `SW 0771` ([#193](https://github.com/perkthefox/mqb_contitool/issues/193)):** подтверждено закрытие исправлением `Gen 2 MPC5675K` `TLB1[0x15]` / SRAM из `v2.3.0-rc9`.
+
+### 🇬🇧 What's New in `2.3.0-rc10` (since `2.3.0-rc9`)
+- **`CAN Hacker 3.x` (`canhacker.ru`) adapter support with built-in `120 Ω` terminator ([PR #104](https://github.com/perkthefox/mqb_contitool/pull/104)):**
+  - Added native `CanHackerBus` (`python-can` `BusABC`) implementing the binary `CarBUS Analyzer` protocol over `pyserial` (11/29-bit frames, `send_batch`, stream resynchronization, and persisted channel/terminator settings in `contitool_runs/canhacker.json`).
+  - Wired into all native and gateway-bridge interface lists (`J533`, `FPK_E`, `Kombi VDD`, `BCM`, `MRR`, `ELV`, `J533` RAM bridge).
+  - Auto-detects named `CAN Hacker` / `CarBUS` ports and offers both `SLCAN` and `CAN Hacker` for generic `STM32 VCP (0483:5740)` ports so existing `STM32 CANable` setups remain unaffected.
+  - Added `contitool canhacker info --port COMx` and `contitool canhacker terminator --port COMx --on|--off [-c N]` CLI commands, plus a built-in `120 Ω` terminator toggle in the GUI connection dialog (supporting both ON on bench and OFF in-vehicle / with external termination).
+- **`2B ELV / J764` (`3Q0 905 861` SW `0032`) — `0x3DC Gateway_71` refresh during `UDS 2E 02E2` on `VAS 6154 / D-PDU` ([#194](https://github.com/perkthefox/mqb_contitool/issues/194)):**
+  - `3Q0 905 861` SW `0032` enforces a strict `75 ms` (`15 × 5 ms`) timeout on `0x3DC Gateway_71` when processing `2E 02E2`. Over `VAS 6154 / D-PDU RawMode`, the 8-frame ISO-TP transfer (`FF + FC + 7 CF`) can take ~`100 ms`, causing `0x3DC` to expire mid-transfer (`NRC 0x22 conditionsNotCorrect`).
+  - Added single-threaded `0x3DC Gateway_71` interleaving inside `ElvCanLink` during `can_elv_virginize()` and `can_elv_adapt()` (immediately after ISO-TP `FlowControl` and every `≥25 ms` between `ConsecutiveFrame`s).
+- **`2B ELV / J764` — reliable bench NM wakeup, `D-PDU RawMode` wake gating & 29-bit scan fallback ([#195](https://github.com/perkthefox/mqb_contitool/issues/195)):**
+  - Updated `_can_send_direct_wake()` to allow direct bench wake frames on `D-PDU RawMode` links with an open `h_tx` handle even while `_raw_prime_unproven=True` (before a sleeping ECU emits its first frame).
+  - Extended post-`0x1B000010` wakeup polling from `45 ms` (`3 × 15 ms`) to up to `~240–260 ms` with early exit upon receiving live ELV traffic (`0x1B000031`, `0x17F00031`, `0x0656`) plus a `30 ms` settle window (covering the observed `85–148 ms` cold-wakeup latency).
+  - Added 29-bit UDS fallback (`0x17FC0231 → 0x17FE0231`) in bus scan, `can_identify()`, and direct DTC helpers when 11-bit `0x731 → 0x79B` does not answer after wakeup.
+- **`13 ACC Radar (MRR)` `SW 0771` ([#193](https://github.com/perkthefox/mqb_contitool/issues/193)):** confirmed addressed by the `Gen 2 MPC5675K` `TLB1[0x15]` / SRAM layout fix shipped in `v2.3.0-rc9`.
+
+---
+
+## 2.3.0-rc9 — 2026-12-01
+
+> [!WARNING]
+> **🇷🇺 Релиз-кандидат `2.3.0-rc9` — тестовая сборка ветки `2.3.0`, не основной релиз.**
+> Для повседневной работы со шлюзом `19 J533` оставайтесь на стабильном **[`v2.2.1a`](https://github.com/perkthefox/mqb_contitool/releases/latest)**. Все изменения ветки `2.3.0` и чеклист обкатки отслеживаются в **[PR #58](https://github.com/perkthefox/mqb_contitool/pull/58)**.
+>
+> **🇬🇧 Release Candidate `2.3.0-rc9` — preview build of the `2.3.0` branch, not the stable release.**
+> For daily `19 J533` gateway work, stay on stable **[`v2.2.1a`](https://github.com/perkthefox/mqb_contitool/releases/latest)**. Full `2.3.0` tracking and stabilization checklist live in **[PR #58](https://github.com/perkthefox/mqb_contitool/pull/58)**.
+
+### 🇷🇺 Что нового в `2.3.0-rc9` (поверх `2.3.0-rc8`)
+- **`17 Kombi VDD (V850E2)` — таймер блокировки `FD11` (`60 с+`), ответ `6E FD 11 FF*23` и дельта `SA1` для `SW 4270 / 4291` ([#192](https://github.com/perkthefox/mqb_contitool/issues/192)):**
+  - Для подтверждённых панелей `SW 4270` и `SW 4291` по умолчанию используется дельта `SA1 = +0x4E87` (с автоматическим откатом `+0x4E87 ↔ +0xB80B`).
+  - После таймаута `S3` и при активном таймере `2E FD 11 0E` сначала проверяется уже загруженный ключ `EEL 0x0063` в ОЗУ без повторного вызова `_stage_eel63()`, что исключает эскалацию блокировки `10 с → 60 с`.
+  - Таймаут ожидания `_wait_fd11_timer_ready()` увеличен с `35 с` до `180 с` (с поддержкой отмены, выводом остатка времени и явной ошибкой при неснятом таймере).
+  - Добавлено распознавание заблокированных ответов вызова `FD11` (`6E FD 11 FF*23` / `00*23`) с повторным ожиданием таймера вместо отправки ошибочного `2E FD 11 04`, убраны лишние холостые сбросы `2E FD 11 04` при повторной авторизации.
+- **`17 FPK_E / AID` — исправление `saved_return` для `SW 4193` (`6F0 920 790 A`) и безопасный поиск в стеке ([#176](https://github.com/perkthefox/mqb_contitool/issues/176)):**
+  - В профиле `4193` исправлен адрес возврата в стеке с `0xFEDC3378` (стек `Task 1`) на точный адрес `0xFEDC90A4` (стек UDS-задачи `Task 2`: `0xFEDC812C..0xFEDC912C` минус глубина фреймов `0x88`).
+  - Добавлен безопасный fallback-поиск `_scan_live_saved_return()` по окну стека RH850 (`0xFEDC2000..0xFEDCD000`) с подтверждением уникального совпадения повторным чтением `0x23`.
+- **`13 ACC Radar (MRR)` — исправление записи `Code Flash` на `Gen 2 MPC5675K` (`0682` / `0780`) и гейт для радаров `2Q0` ([#174](https://github.com/perkthefox/mqb_contitool/issues/174), [#178](https://github.com/perkthefox/mqb_contitool/issues/178), [#180](https://github.com/perkthefox/mqb_contitool/issues/180), [#183](https://github.com/perkthefox/mqb_contitool/issues/183)):**
+  - В дескрипторе `TLB1` для `Gen 2` исправлен размер страницы `tsz = 0x06` (`64 КиБ`) → `0x07` (`128 КиБ`), а все профили `MPC5675K` (`0682`, `X720`, `0771`, `0780`) переведены на `TLB1[0x15]` (`0x40040000..0x4005FFFF`).
+  - Буферы и драйверы `Gen 2` перенесены из занятой области `0x40038000..0x40039FFF` в свободную область `0x40057000..0x4005FFFF` (`0x40057000` / `0x40057100` / `0x4005A800`), а опорный указатель перенесён с `0x40000048` (внутри 5%-канарейки системного стека `0x40000000..0x40000664`) на `0x40000748` с маркером `0x4005FC08`. Драйверы `Gen 1` (`MPC5674K`) сохранены без изменений.
+  - Для не-Bosch радаров (`2Q0` / Continental) добавлена быстрая предварительная проверка паспорта UDS до 4-канального перебора моста `J533` и немедленная остановка XCP/прошивки без попыток `Login 24085` (чтение UDS-статуса при этом остаётся доступным).
+- **`09 BCM` (`SW 0112`) и `19 J533 RAM-мост` — верификация `Stage 2` / `WFS 80 01` и подсказка по проводке `BURST-NA` ([#169](https://github.com/perkthefox/mqb_contitool/issues/169), [#172](https://github.com/perkthefox/mqb_contitool/issues/172)):**
+  - В чтении `Job 3` для `09 BCM` добавлены повторная отправка и XCP-проверка записи `queue[0]` и `job3_state` после `Stage 2` с паузой `0.15 с`, повтор `request_wfs` при транспортных сбоях и подробный вывод `queue0`/`cur`/`sel`/`wfs_resp`/`wfs_err` при остановке планировщика.
+  - В ошибку `BURST-NA` моста `J533` добавлена подсказка проверить подключение блока именно к целевой подшине шлюза (например, `Komfort CAN ch0`), а не напрямую на `Diag CAN (ch3)`.
+
+### 🇬🇧 What's New in `2.3.0-rc9` (since `2.3.0-rc8`)
+- **`17 Kombi VDD (V850E2)` — stepped `FD11` lockout timer (`60 s+`), locked `6E FD 11 FF*23` challenge & `SW 4270 / 4291` `SA1` delta ([#192](https://github.com/perkthefox/mqb_contitool/issues/192)):**
+  - Defaulted verified `SW 4270` and `SW 4291` clusters to `SA1 delta = +0x4E87` (with automatic `+0x4E87 ↔ +0xB80B` fallback).
+  - Deferred `EEL 0x0063` re-staging after `S3` timeouts and reused already-staged RAM when `2E FD 11 0E` reports an active timer, avoiding redundant staging that escalated the lockout timer from `10 s` to `60 s`.
+  - Extended `_wait_fd11_timer_ready()` timeout from `35 s` to `180 s` with cancelable polling, remaining-time logging, and an explicit bilingual error instead of silent fallthrough.
+  - Detected locked `FD11` placeholder challenges (`6E FD 11 FF*23` / `00*23`) and waited for timer clearance instead of sending an invalid `2E FD 11 04`, and removed unconditional dummy `04` clears on saved-session authentication.
+- **`17 FPK_E / AID` — `SW 4193` (`6F0 920 790 A`) `saved_return` fix & live stack-window fallback ([#176](https://github.com/perkthefox/mqb_contitool/issues/176)):**
+  - Fixed profile `4193` `saved_return` from `0xFEDC3378` (`Task 1` stack) to `0xFEDC90A4` (`Task 2` UDS stack `0xFEDC812C..0xFEDC912C` minus `0x88` call-frame depth).
+  - Added bounded `_scan_live_saved_return()` across the RH850 task stack window (`0xFEDC2000..0xFEDCD000`), requiring a single unique 4-byte-aligned match confirmed by a second `0x23` read.
+- **`13 ACC Radar (MRR)` — Gen 2 `MPC5675K` (`0682` / `0780`) `TLB1`/SRAM layout fix & `2Q0` non-Bosch gate ([#174](https://github.com/perkthefox/mqb_contitool/issues/174), [#178](https://github.com/perkthefox/mqb_contitool/issues/178), [#180](https://github.com/perkthefox/mqb_contitool/issues/180), [#183](https://github.com/perkthefox/mqb_contitool/issues/183)):**
+  - Fixed Gen 2 `TLB1` descriptor page size from `tsz = 0x06` (`64 KiB`) to `0x07` (`128 KiB`) and switched all `MPC5675K` profiles (`0682`, `X720`, `0771`, `0780`) to `TLB1[0x15]` (`0x40040000..0x4005FFFF`).
+  - Moved Gen 2 scratch buffers and drivers out of live application RAM (`0x40038000..0x40039FFF`) into free SRAM `0x40057000..0x4005FFFF` (`0x40057000` / `0x40057100` / `0x4005A800`), and moved the `TLB1` pointer slot from `0x40000048` (inside the periodic `0x40000000..0x40000664` 5% system-stack canary) to `0x40000748` with sentinel `0x4005FC08`. Gen 1 (`MPC5674K`) driver binaries remain byte-for-byte identical.
+  - Added a fast UDS passport pre-check prior to the 4-channel `J533` bridge scan and blocked XCP/flashing immediately on non-Bosch (`2Q0` / Continental) radars without attempting `Login 24085` (while keeping UDS status reads available).
+- **`09 BCM` (`SW 0112`) & `19 J533 RAM-Bridge` — `Stage 2` / `WFS 80 01` verification & `BURST-NA` wiring hint ([#169](https://github.com/perkthefox/mqb_contitool/issues/169), [#172](https://github.com/perkthefox/mqb_contitool/issues/172)):**
+  - Added `Stage 2` retry + XCP verification of `queue[0]` and `job3_state` with a `0.15 s` settle pause, transport retry on `request_wfs`, and `queue0`/`cur`/`sel`/`wfs_resp`/`wfs_err` diagnostics when Job 3 stalls.
+  - Clarified the `J533` bridge `BURST-NA` error to check that the target ECU is connected to the gateway's target sub-bus (e.g. `Komfort CAN ch0`) rather than directly to `Diag CAN (ch3)`.
+
+---
+
 ## 2.3.0-rc8 — 2026-11-30
 
 > [!WARNING]

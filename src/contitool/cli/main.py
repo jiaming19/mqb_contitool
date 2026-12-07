@@ -47,6 +47,7 @@ from contitool.can import (
     can_elv_check_bootloader,
     can_elv_clear_dtc,
     can_elv_read_dflash,
+    can_elv_read_idp,
     can_elv_reset_idac,
     can_elv_status,
     can_elv_virginize,
@@ -135,6 +136,7 @@ from contitool.core import (
     mrr_read_frf,
     elv_adapt_dflash,
     elv_extract_cluster_material,
+    elv_extract_seed10_from_pflash,
     elv_parse_dflash,
     elv_virginize_dflash,
     inject_mke_preset,
@@ -699,10 +701,31 @@ def cmd_parameterize(args: argparse.Namespace) -> int:
                 "dataset tag (PC00/NC00).",
             )
         )
+    if getattr(args, "mfl_long_press", False) or getattr(args, "mfl_hold_ms", None) is not None:
+        raise ValueError(
+            tr(
+                "Удержание одной кнопки руля (--mfl-long-press / --mfl-hold-ms) не поддерживается прошивкой шлюза "
+                "J533 (FUN_c0864 сбрасывает таймер S018 на пустых 20 мс тактах очереди MFL_01). Обычные кнопки руля "
+                "работают по одиночному нажатию (--mfl-key); для сенсорной кнопки R используйте --mfl-key 0x71 или "
+                "--mfl-key 0x70 --mfl-second-key 0x71 --mfl-second-ring 6.",
+                "Single-button MFL hold (--mfl-long-press / --mfl-hold-ms) is not supported by J533 firmware "
+                "(FUN_c0864 resets the S018 timer on empty 20 ms MFL_01 queue ticks). Standard wheel buttons trigger "
+                "on press (--mfl-key); for capacitive R buttons use --mfl-key 0x71 or --mfl-key 0x70 "
+                "--mfl-second-key 0x71 --mfl-second-ring 6.",
+            )
+        )
     if not args.button_mode:
         _only_with("--button-mode", [o for o, v in (
-            ("--mfl-key", args.mfl_key), ("--mfl-long-press", args.mfl_long_press or None),
+            ("--mfl-key", args.mfl_key), ("--mfl-second-key", args.mfl_second_key),
+            ("--mfl-second-ring", args.mfl_second_ring),
             ("--console-ring", args.console_ring), ("--mfl-ring", args.mfl_ring)) if v is not None])
+    if (args.mfl_second_key is None) != (args.mfl_second_ring is None):
+        raise ValueError(
+            tr(
+                "Укажите одновременно --mfl-second-key и --mfl-second-ring (например --mfl-second-key 0x71 --mfl-second-ring 6).",
+                "Specify --mfl-second-key and --mfl-second-ring together (e.g. --mfl-second-key 0x71 --mfl-second-ring 6).",
+            )
+        )
     for opt, kmh in (("--mke-speed-on", args.mke_speed_on), ("--mke-speed-off-high", args.mke_speed_off_high)):
         if kmh is not None and not 0 <= kmh <= 255:
             raise ValueError(tr(f"{opt}: допустимо 0..255 км/ч, указано {kmh}", f"{opt}: allowed 0..255 km/h, given {kmh}"))
@@ -813,12 +836,14 @@ def cmd_parameterize(args: argparse.Namespace) -> int:
             if args.button_mode:
                 c_ring = [int(x, 0) for x in args.console_ring.split(",") if x.strip()] if args.console_ring else None
                 m_ring = [int(x, 0) for x in args.mfl_ring.split(",") if x.strip()] if args.mfl_ring else None
+                m2_ring = [int(x, 0) for x in args.mfl_second_ring.split(",") if x.strip()] if args.mfl_second_ring else None
                 fpa.configure_buttons(
                     mode=args.button_mode,
                     mfl_keycode=0x19 if args.mfl_key is None else args.mfl_key,
-                    mfl_long_press=args.mfl_long_press,
                     console_ring=c_ring,
                     mfl_ring=m_ring,
+                    mfl_second_keycode=0 if args.mfl_second_key is None else args.mfl_second_key,
+                    mfl_second_ring=m2_ring,
                 )
             if args.kl15_profiles or args.kl15_powertrain:
                 fpa.set_kl15_persistence(
@@ -1358,6 +1383,65 @@ def cmd_can(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_canhacker(args: argparse.Namespace) -> int:
+    """Adapter-only tooling for CAN Hacker 3.x: identity and the built-in 120 Ω terminator."""
+    from contitool.can import canhacker
+
+    if not args.port:
+        raise ValueError(
+            tr(
+                "Укажите порт CAN Hacker через --port (например COM7).",
+                "Specify the CAN Hacker port via --port (e.g. COM7).",
+            )
+        )
+    canhacker.load_defaults()
+    channel_no = int(args.channel if args.channel is not None else canhacker.default_channel)
+    with canhacker.CanHackerBus(args.port, channel_no=channel_no, open_channel=False) as bus:
+        info = bus.device_info()
+        if args.canhacker_action == "info":
+            print(tr("CAN Hacker", "CAN Hacker"))
+            print(f"  {tr('Аппаратура', 'Hardware')}: {info.get('hardware') or '—'}")
+            print(f"  {tr('Прошивка', 'Firmware')}: {info.get('firmware') or '—'}")
+            print(f"  {tr('Серийный', 'Serial')}: {info.get('serial') or '—'}")
+            print(f"  {tr('Каналы', 'Channels')}: {info.get('channels') or '—'}")
+            feats = info.get("channel_features") or {}
+            for ch in sorted(feats):
+                names = ", ".join(feats[ch]) or tr("без особенностей", "none")
+                print(f"  {tr('канал', 'channel')} {ch}: {names}")
+            return 0
+
+        feats = info.get("channel_features") or {}
+        supported = "TERMINATOR" in feats.get(channel_no, [])
+        if not args.on and not args.off:
+            print(tr("Встроенный терминатор 120 Ом по каналам:", "Built-in 120 Ω terminator per channel:"))
+            for ch in sorted(feats):
+                print(f"  {tr('канал', 'channel')} {ch}: "
+                      + (tr("терминатор 120 Ом", "120 Ω terminator") if "TERMINATOR" in feats[ch]
+                         else tr("без терминатора", "no terminator")))
+            return 0
+        if not supported:
+            raise ValueError(tr(
+                f"Канал {channel_no} не поддерживает встроенный терминатор 120 Ом.",
+                f"Channel {channel_no} has no built-in 120 Ω terminator.",
+            ))
+        enabled = bool(args.on)
+        bus.set_terminator(channel_no, enabled)
+        # Keep the running process consistent: later links open with the same terminator/channel.
+        canhacker.default_terminator = enabled
+        canhacker.default_channel = channel_no
+        canhacker.save_defaults()
+        print(tr(
+            f"Канал {channel_no}: терминатор 120 Ом {'ВКЛЮЧЕН' if enabled else 'ВЫКЛЮЧЕН'}",
+            f"Channel {channel_no}: 120 Ω terminator {'ON' if enabled else 'OFF'}",
+        ))
+        if enabled:
+            print(tr(
+                "Внимание: на шине автомобиля терминатор должен быть ВЫКЛЮЧЕН — включайте только на стенде.",
+                "Note: on a vehicle bus the terminator must be OFF — enable it only on the bench.",
+            ))
+        return 0
+
+
 def cmd_fpke(args: argparse.Namespace) -> int:
     action = args.fpke_action
     if action == "check":
@@ -1845,10 +1929,15 @@ def cmd_bcm(args: argparse.Namespace) -> int:
             )
 
     _apply_allow_dpdu_driver(args)
+    from contitool.storage import runs_root
+
     port = args.port or ""
     via_gw = bool(getattr(args, "via_gateway", False))
     gw_ch = int(getattr(args, "gateway_channel", 0) or 0)
     sw_prof = getattr(args, "profile", None)
+    base_out = clean_user_path(args.output_dir) if getattr(args, "output_dir", None) else None
+    out_file_arg = clean_user_path(args.output) if getattr(args, "output", None) else None
+    bcm_out_root = base_out if base_out is not None else (out_file_arg.parent if out_file_arg is not None else runs_root())
     disp = _make_cli_display(args)
     rep = disp.create_reporter()
     try:
@@ -1861,6 +1950,7 @@ def cmd_bcm(args: argparse.Namespace) -> int:
                 gateway_channel=gw_ch,
                 sw_profile=sw_prof,
                 include_nvm_slots=True,
+                out_root=bcm_out_root,
                 reporter=rep,
             )
         elif action == "read-gfa":
@@ -1871,6 +1961,7 @@ def cmd_bcm(args: argparse.Namespace) -> int:
                 gateway_bridge=via_gw,
                 gateway_channel=gw_ch,
                 sw_profile=sw_prof,
+                out_root=bcm_out_root,
                 reporter=rep,
             )
         elif action == "read-keys":
@@ -1881,6 +1972,7 @@ def cmd_bcm(args: argparse.Namespace) -> int:
                 gateway_bridge=via_gw,
                 gateway_channel=gw_ch,
                 sw_profile=sw_prof,
+                out_root=bcm_out_root,
                 reporter=rep,
             )
         elif action == "write-keys":
@@ -1895,6 +1987,7 @@ def cmd_bcm(args: argparse.Namespace) -> int:
                 gateway_bridge=via_gw,
                 gateway_channel=gw_ch,
                 sw_profile=sw_prof,
+                out_root=bcm_out_root,
                 reporter=rep,
             )
         elif action == "adapt-ffb":
@@ -1930,6 +2023,7 @@ def cmd_bcm(args: argparse.Namespace) -> int:
                     gateway_bridge=via_gw,
                     gateway_channel=gw_ch,
                     sw_profile=sw_prof,
+                    out_root=bcm_out_root,
                     reporter=rep,
                     **extra_cluster_kw,
                 )
@@ -1947,6 +2041,7 @@ def cmd_bcm(args: argparse.Namespace) -> int:
                     gateway_bridge=via_gw,
                     gateway_channel=gw_ch,
                     sw_profile=sw_prof,
+                    out_root=bcm_out_root,
                     reporter=rep,
                 )
         else:
@@ -2298,15 +2393,32 @@ def cmd_mrr(args: argparse.Namespace) -> int:
 def cmd_elv(args: argparse.Namespace) -> int:
     """Offline and live CAN workflows for VAG MQB 2B ELV / J764 (Marquardt 3Q0 905 861)."""
     import json
+    from contitool.core.elv import _norm_hex_bytes, _norm_vin17, _validate_u8
 
     action = args.elv_action
+
+    # Optional explicit seed10 or PFLASH (256 KiB / 1 KiB 0x3FC00..0x3FFFF sector)
+    eff_seed10: bytes | None = None
+    pflash_arg = getattr(args, "pflash", None)
+    seed10_arg = getattr(args, "seed10", None)
+    if pflash_arg and seed10_arg:
+        raise ValueError(
+            tr(
+                "Укажите либо --pflash, либо --seed10 (не оба одновременно)",
+                "Specify either --pflash or --seed10 (not both)",
+            )
+        )
+    if pflash_arg:
+        eff_seed10 = elv_extract_seed10_from_pflash(clean_user_path(pflash_arg).read_bytes())
+    elif seed10_arg:
+        eff_seed10 = _norm_hex_bytes(seed10_arg, 10, "--seed10")
 
     # ── Offline DFLASH workflows ──
     if action == "inspect":
         if not args.dflash:
             raise ValueError(tr("Для elv inspect укажите --dflash ПУТЬ_К_ДАМПУ.bin", "elv inspect requires --dflash PATH.bin"))
         df_p = clean_user_path(args.dflash)
-        info = elv_parse_dflash(df_p.read_bytes())
+        info = elv_parse_dflash(df_p.read_bytes(), seed10=eff_seed10)
         if not getattr(args, "records", False):
             info = {k: v for k, v in info.items() if k != "records"}
         out_txt = json.dumps(info, ensure_ascii=False, indent=2)
@@ -2329,10 +2441,14 @@ def cmd_elv(args: argparse.Namespace) -> int:
         out_p = clean_user_path(args.output)
         if in_p.resolve() == out_p.resolve():
             raise ValueError(tr("Отказ перезаписывать исходный дамп", "Refusing to overwrite input dump"))
-        new_raw = elv_virginize_dflash(in_p.read_bytes(), virgin_k5=getattr(args, "virgin_k5", None))
+        new_raw = elv_virginize_dflash(
+            in_p.read_bytes(),
+            virgin_k5=getattr(args, "virgin_k5", None),
+            seed10=eff_seed10,
+        )
         out_p.parent.mkdir(parents=True, exist_ok=True)
         out_p.write_bytes(new_raw)
-        summary = elv_parse_dflash(new_raw)
+        summary = elv_parse_dflash(new_raw, seed10=eff_seed10)
         summary = {k: v for k, v in summary.items() if k != "records"}
         summary["output_path"] = str(out_p)
         print(json.dumps(summary, ensure_ascii=False, indent=2))
@@ -2388,20 +2504,25 @@ def cmd_elv(args: argparse.Namespace) -> int:
             idac=idac,
             config_byte=getattr(args, "cfg", None),
             brand_byte=getattr(args, "brand", None),
+            seed10=eff_seed10,
         )
         out_p.parent.mkdir(parents=True, exist_ok=True)
         out_p.write_bytes(new_raw)
-        summary = elv_parse_dflash(new_raw)
+        summary = elv_parse_dflash(new_raw, seed10=eff_seed10)
         summary = {k: v for k, v in summary.items() if k != "records"}
         summary["output_path"] = str(out_p)
         print(json.dumps(summary, ensure_ascii=False, indent=2))
         return 0
 
     # ── Online CAN workflows ──
-    from contitool.core.elv import _norm_hex_bytes, _norm_vin17, _validate_u8
 
-    needs_confirm = action in ("adapt", "virginize", "reset-idac", "clear-dtc") or (
-        action == "check-bootloader" and bool(getattr(args, "enter_programming", False))
+    needs_confirm = (
+        action in ("adapt", "virginize", "reset-idac", "clear-dtc")
+        or (action == "check-bootloader" and bool(getattr(args, "enter_programming", False)))
+        or (
+            action == "read-idp"
+            and (bool(getattr(args, "reset_idac", False)) or bool(getattr(args, "lock_cluster_idac", False)))
+        )
     )
     if needs_confirm and not getattr(args, "yes", False):
         if action == "check-bootloader":
@@ -2411,6 +2532,15 @@ def cmd_elv(args: argparse.Namespace) -> int:
                     "и выполняет сброс (11 01). Для подтверждения добавьте флаг --yes.",
                     "elv check-bootloader --enter-programming switches 2B ELV into bootloader mode (10 02) "
                     "and resets it (11 01). Pass --yes to confirm.",
+                )
+            )
+        if action == "read-idp":
+            raise ValueError(
+                tr(
+                    "Команда elv read-idp с флагом --reset-idac / --lock-cluster-idac изменяет привязку IDac "
+                    "в блоке 2B ELV. Для подтверждения добавьте флаг --yes.",
+                    "elv read-idp with --reset-idac / --lock-cluster-idac modifies cluster IDac pairing "
+                    "in the 2B ELV module. Pass --yes to confirm.",
                 )
             )
         raise ValueError(
@@ -2496,10 +2626,17 @@ def cmd_elv(args: argparse.Namespace) -> int:
                 reporter=rep,
             )
         elif action == "read-dflash":
+            eff_cl_idac = getattr(args, "idac", None)
+            if eff_cl_idac is None and getattr(args, "cluster_dflash", None):
+                cl_df_b = clean_user_path(args.cluster_dflash).read_bytes()
+                cl_cf_b = clean_user_path(args.cluster_cflash).read_bytes() if getattr(args, "cluster_cflash", None) else None
+                eff_cl_idac = elv_extract_cluster_material(cl_df_b, cl_cf_b).get("cluster_mac_id") or None
             s_dir = default_session_dir(base_out, "elv_dflash")
             res = can_elv_read_dflash(
                 port,
                 out_dir=s_dir,
+                seed10=eff_seed10,
+                cluster_idac=eff_cl_idac,
                 interface=args.interface,
                 via_gateway=via_gw,
                 gateway_bridge=via_gw,
@@ -2510,6 +2647,32 @@ def cmd_elv(args: argparse.Namespace) -> int:
             res = {k: v for k, v in res.items() if k != "dflash_bytes"}
             if "dflash_parsed" in res and not getattr(args, "records", False):
                 res["dflash_parsed"] = {k: v for k, v in res["dflash_parsed"].items() if k != "records"}
+        elif action == "read-idp":
+            eff_cl_idac = getattr(args, "idac", None)
+            eff_cur_k5 = getattr(args, "current_k5", None)
+            eff_pc = getattr(args, "power_class", None)
+            if getattr(args, "cluster_dflash", None):
+                cl_df_b = clean_user_path(args.cluster_dflash).read_bytes()
+                cl_cf_b = clean_user_path(args.cluster_cflash).read_bytes() if getattr(args, "cluster_cflash", None) else None
+                cl_mat = elv_extract_cluster_material(cl_df_b, cl_cf_b)
+                if eff_cl_idac is None:
+                    eff_cl_idac = cl_mat.get("cluster_mac_id") or None
+                if eff_pc is None:
+                    eff_pc = cl_mat.get("power_class")
+            res = can_elv_read_idp(
+                port,
+                current_k5=eff_cur_k5,
+                power_class=eff_pc,
+                cluster_idac=eff_cl_idac,
+                allow_reset_idac=bool(getattr(args, "reset_idac", False)),
+                lock_cluster_idac=bool(getattr(args, "lock_cluster_idac", False)),
+                seed10=eff_seed10,
+                interface=args.interface,
+                via_gateway=via_gw,
+                gateway_bridge=via_gw,
+                gateway_channel=gw_ch,
+                reporter=rep,
+            )
         elif action == "adapt":
             assert adapt_vin is not None and adapt_k5 is not None and adapt_pc is not None
             s_dir = default_session_dir(base_out, "elv_adapt")
@@ -2519,6 +2682,7 @@ def cmd_elv(args: argparse.Namespace) -> int:
                 new_k5=adapt_k5,
                 new_power_class=int(adapt_pc),
                 current_k5=getattr(args, "current_k5", None),
+                seed10=eff_seed10,
                 cfg_byte=0x80 if getattr(args, "cfg", None) is None else int(args.cfg),
                 brand_byte=0x01 if getattr(args, "brand", None) is None else int(args.brand),
                 backup_dir=s_dir,
@@ -2536,6 +2700,7 @@ def cmd_elv(args: argparse.Namespace) -> int:
                 port,
                 current_k5=getattr(args, "current_k5", None),
                 virgin_k5=getattr(args, "virgin_k5", None),
+                seed10=eff_seed10,
                 backup_dir=s_dir,
                 interface=args.interface,
                 via_gateway=via_gw,
@@ -2548,6 +2713,7 @@ def cmd_elv(args: argparse.Namespace) -> int:
             res = can_elv_reset_idac(
                 port,
                 current_k5=getattr(args, "current_k5", None),
+                seed10=eff_seed10,
                 backup_dir=s_dir,
                 interface=args.interface,
                 via_gateway=via_gw,
@@ -2751,7 +2917,10 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p_par.add_argument("--disable-fpa-slots", type=int, nargs="+")
     p_par.add_argument("--button-mode", choices=("none", "console", "mfl", "both"))
     p_par.add_argument("--mfl-key", type=lambda x: int(x, 0))
-    p_par.add_argument("--mfl-long-press", action="store_true")
+    p_par.add_argument("--mfl-second-key", type=lambda x: int(x, 0))
+    p_par.add_argument("--mfl-second-ring")
+    p_par.add_argument("--mfl-long-press", action="store_true", help=argparse.SUPPRESS)
+    p_par.add_argument("--mfl-hold-ms", type=int, default=None, help=argparse.SUPPRESS)
     p_par.add_argument("--console-ring")
     p_par.add_argument("--mfl-ring")
     p_par.add_argument("--kl15-profiles", choices=("keep", "reset"))
@@ -2855,6 +3024,25 @@ def build_arg_parser() -> argparse.ArgumentParser:
                 "Allow an unverified installed D-PDU driver version (it reflashes the VCI to its own version)"),
     )
     p_can.set_defaults(func=cmd_can)
+
+    p_canhacker = _add(
+        "canhacker",
+        tr(
+            "Адаптер CAN Hacker 3.x (canhacker.ru): информация и встроенный терминатор 120 Ом",
+            "CAN Hacker 3.x adapter (canhacker.ru): info and the built-in 120 Ω terminator",
+        ),
+    )
+    p_canhacker.add_argument(
+        "canhacker_action",
+        choices=("info", "terminator"),
+        help=tr("Действие: info, terminator", "Action: info, terminator"),
+    )
+    p_canhacker.add_argument("--port", help=tr("Порт адаптера (напр. COM7)", "Adapter port (e.g. COM7)"))
+    p_canhacker.add_argument("-c", "--channel", type=int, default=None, help=tr("Канал адаптера (1/2)", "Adapter channel (1/2)"))
+    term_grp = p_canhacker.add_mutually_exclusive_group()
+    term_grp.add_argument("--on", action="store_true", help=tr("Включить терминатор 120 Ом", "Enable 120 Ω terminator"))
+    term_grp.add_argument("--off", action="store_true", help=tr("Выключить терминатор 120 Ом", "Disable 120 Ω terminator"))
+    p_canhacker.set_defaults(func=cmd_canhacker)
 
     p_fpke = _add(
         "fpke",
@@ -2992,6 +3180,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p_bcm.add_argument("--clear-all", action="store_true", help=tr("Очистить все слоты радиоключей FFB (80 02 00)", "Clear all FFB remote key slots (80 02 00)"))
     p_bcm.add_argument("-y", "--yes", action="store_true", help=tr("Подтвердить запись в NvM блока 09 BCM (write-keys / adapt-ffb)", "Confirm live 09 BCM NvM write (write-keys / adapt-ffb)"))
     p_bcm.add_argument("-o", "--output", help=tr("Путь к выходному JSON-файлу", "Output JSON file path"))
+    p_bcm.add_argument("--output-dir", help=tr("Корневая папка для сохранения отчётов сессии 09 BCM (bcm_report.txt / .json)", "Root folder for automatic 09 BCM session reports (bcm_report.txt / .json)"))
     p_bcm.add_argument(
         "--allow-dpdu-driver",
         action="store_true",
@@ -3075,6 +3264,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
         choices=(
             "status",
             "read-dflash",
+            "read-idp",
             "adapt",
             "virginize",
             "reset-idac",
@@ -3085,8 +3275,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
             "adapt-dflash",
         ),
         help=tr(
-            "Действие: status, read-dflash, adapt, virginize, reset-idac, check-bootloader, clear-dtc, inspect, virginize-dflash, adapt-dflash",
-            "Action: status, read-dflash, adapt, virginize, reset-idac, check-bootloader, clear-dtc, inspect, virginize-dflash, adapt-dflash",
+            "Действие: status, read-dflash, read-idp, adapt, virginize, reset-idac, check-bootloader, clear-dtc, inspect, virginize-dflash, adapt-dflash",
+            "Action: status, read-dflash, read-idp, adapt, virginize, reset-idac, check-bootloader, clear-dtc, inspect, virginize-dflash, adapt-dflash",
         ),
     )
     p_elv.add_argument("--port", help=tr("Порт CAN-адаптера", "CAN adapter port"))
@@ -3094,6 +3284,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p_elv.add_argument("--via-gateway", action="store_true", help=tr("Работать через диагностический CAN шлюза J533 (RAM-мост ch3 ↔ ch0 Komfort CAN)", "Access ELV through J533 gateway Diagnosis CAN (RAM-Bridge ch3 ↔ ch0 Komfort CAN)"))
     p_elv.add_argument("--gateway-channel", type=int, default=0, help=tr("Канал RSCAN0 шлюза J533 (по умолчанию 0 — Komfort CAN)", "J533 RSCAN0 sub-bus channel (default 0 — Komfort CAN)"))
     p_elv.add_argument("--dflash", help=tr("Путь к дампу Data Flash ELV (32 КБ или 64 КБ) для inspect / virginize-dflash / adapt-dflash", "Path to ELV Data Flash dump (32 KB or 64 KB) for inspect / virginize-dflash / adapt-dflash"))
+    p_elv.add_argument("--pflash", help=tr("Опциональный путь к PFLASH ELV (256 КБ или сектор 0x3FC00..0x3FFFF 1 КБ) для расчёта нестандартного seed10", "Optional path to ELV PFLASH (256 KB or 1 KB 0x3FC00..0x3FFFF sector) to derive a custom seed10"))
+    p_elv.add_argument("--seed10", help=tr("Опциональный 10-байтный ключ seed10 EEH (20 hex) для нестандартной шифрации Data Flash", "Optional 10-byte EEH seed10 key (20 hex) for custom Data Flash encryption"))
     p_elv.add_argument("--cluster-dflash", help=tr("Путь к Dflash.bin (64 КБ) панели приборов 17 FPK_E для автозаполнения VIN / Slot A / PowerClass", "Path to 17 FPK_E cluster Dflash.bin (64 KB) to extract VIN / Slot A / PowerClass"))
     p_elv.add_argument("--cluster-cflash", help=tr("Опциональный Cflash.bin панели приборов 17 FPK_E", "Optional 17 FPK_E cluster Cflash.bin"))
     p_elv.add_argument("--vin", help=tr("Целевой 17-символьный VIN автомобиля", "Target 17-character vehicle VIN"))
@@ -3101,8 +3293,9 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p_elv.add_argument("--current-k5", help=tr("Текущий 16-байтный ключ K_5 защёлки (32 hex; если не указан — считывается автоматически из Data Flash по CAN)", "Current 16-byte ELV K_5 key (32 hex; auto-read from CAN Data Flash if omitted)"))
     p_elv.add_argument("--virgin-k5", help=tr("Опциональный 16-байтный транспортный ключ K_5 для Virgin (по умолчанию сохраняется текущий)", "Optional 16-byte Virgin transport K_5 key (keeps current key by default)"))
     p_elv.add_argument("--power-class", type=_parse_u8_hex, help=tr("Байт PowerClass автомобиля в hex (например 6F или 0x76)", "Vehicle PowerClass byte in hex (e.g. 6F or 0x76)"))
-    p_elv.add_argument("--idac", help=tr("Опциональный 2-байтный IDac приборной панели (4 hex; для adapt-dflash без указания — автообучение 0x00)", "Optional 2-byte instrument cluster IDac (4 hex; omit in adapt-dflash for auto-learn 0x00)"))
-    p_elv.add_argument("--lock-cluster-idac", action="store_true", help=tr("В adapt-dflash сразу прописать и залочить (0xAA) IDac из --cluster-dflash", "In adapt-dflash immediately lock (0xAA) cluster IDac from --cluster-dflash"))
+    p_elv.add_argument("--idac", "--cluster-idac", dest="idac", help=tr("Опциональный 2-байтный IDac приборной панели (4 hex; read-only чтение IDp в read-dflash / read-idp; в adapt-dflash без указания — автообучение 0x00)", "Optional 2-byte instrument cluster IDac (4 hex; read-only IDp probe in read-dflash / read-idp; omit in adapt-dflash for auto-learn 0x00)"))
+    p_elv.add_argument("--reset-idac", action="store_true", help=tr("В read-idp разрешить сброс IDac (2E 02E1) → чтение IDp → возврат в автообучение 0x00 (требует --yes)", "In read-idp allow resetting IDac (2E 02E1) → read IDp → restore auto-learn 0x00 (requires --yes)"))
+    p_elv.add_argument("--lock-cluster-idac", action="store_true", help=tr("В adapt-dflash / read-idp сразу залочить (0xAA) указанный IDac вместо автообучения 0x00", "In adapt-dflash / read-idp lock (0xAA) the supplied cluster IDac instead of restoring auto-learn 0x00"))
     p_elv.add_argument("--cfg", type=_parse_u8_hex, help=tr("Байт конфигурации WFS5 в hex (например 80 или 0x80, по умолчанию 0x80)", "WFS5 config byte in hex (e.g. 80 or 0x80, default 0x80)"))
     p_elv.add_argument("--brand", type=_parse_u8_hex, help=tr("Байт бренда WFS5 в hex (например 01 или 0x01, по умолчанию 0x01)", "WFS5 brand byte in hex (e.g. 01 or 0x01, default 0x01)"))
     p_elv.add_argument("--no-verify-02f9", action="store_true", help=tr("Пропустить онлайн-проверку криптоподписи 22 02F9 после read-dflash", "Skip live 22 02F9 MAC check after read-dflash"))

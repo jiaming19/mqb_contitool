@@ -57,7 +57,7 @@ ELV_WFS_ELV_CAN_ID = 0x01A
 ELV_WFS_KOMBI_CAN_ID = 0x01B
 
 ELV_GATEWAY_71_CAN_ID = 0x3DC
-ELV_GATEWAY_71_ENGINE_STOPPED = bytes.fromhex("010000000000")
+ELV_GATEWAY_71_ENGINE_STOPPED = bytes.fromhex("0100000000000000")
 
 ELV_KL_STATUS_CAN_ID = 0x3C0
 ELV_KL_STATUS_KENNUNG = 0xC3  # ROM[0x100FA..0x10109] = 0xC3 * 16
@@ -66,6 +66,10 @@ ELV_DFLASH_BASE_ADDR = 0xFCFF8000
 ELV_DFLASH_COMPACT_SIZE = 32_768
 ELV_DFLASH_RAW64K_SIZE = 65_536
 ELV_DFLASH_POOL_SIZE = 16_384
+ELV_PFLASH_SIZE = 262_144
+ELV_PFLASH_SEED_OFFSET = 0x3FC00
+ELV_PFLASH_SEED_SIZE = 1_024
+ELV_PFLASH_SEED_MODULO = 0x3E1
 ELV_EEELIB_DIR_COUNT = 47
 ELV_EEELIB_ACTIVE_MARKER = 0x55555555
 
@@ -382,6 +386,54 @@ def elv_crc8_autosar(data: bytes) -> int:
     return (crc ^ 0xFF) & 0xFF
 
 
+def elv_is_pflash_bytes(raw: bytes | bytearray | memoryview) -> bool:
+    """Structural detector for 256 KiB Renesas V850ES/FJ3 (uPD70F3624) Marquardt 3Q0 905 861 PFLASH dumps."""
+    if len(raw) != ELV_PFLASH_SIZE:
+        return False
+    buf = bytes(raw)
+    hdr = buf[0x10000:0x12000]
+    if b"3Q0905861" in hdr or b"5Q0905861" in hdr or b"2Q0905861" in hdr or b"ELV-MQB" in hdr:
+        return True
+    return (_SBOX_1089D + _SBOX_108AD) in hdr
+
+
+def elv_extract_seed10_from_pflash(pflash: bytes | bytearray | memoryview) -> bytes:
+    """Derive the 10-byte Marquardt EEH LFSR seed (`seed10`) from PFLASH (`FUN_ram_00018304`).
+
+    Accepts either a full 256 KiB PFLASH dump (extracts `0x0003FC00..0x0003FFFF`) or a standalone
+    1 KiB (`1024` B) dump of the `0x0003FC00..0x0003FFFF` seed sector.
+    """
+    buf = bytes(pflash)
+    if len(buf) == ELV_PFLASH_SIZE:
+        sector = buf[ELV_PFLASH_SEED_OFFSET : ELV_PFLASH_SEED_OFFSET + ELV_PFLASH_SEED_SIZE]
+    elif len(buf) == ELV_PFLASH_SEED_SIZE:
+        sector = buf
+    else:
+        raise ValueError(
+            tr(
+                f"Неподдерживаемый размер PFLASH ELV: {len(buf)} Б "
+                f"(ожидается {ELV_PFLASH_SIZE} Б полного PFLASH или {ELV_PFLASH_SEED_SIZE} Б сектора 0x3FC00..0x3FFFF)",
+                f"Unsupported ELV PFLASH size: {len(buf)} bytes "
+                f"(expected {ELV_PFLASH_SIZE} B full PFLASH or {ELV_PFLASH_SEED_SIZE} B 0x3FC00..0x3FFFF seed sector)",
+            )
+        )
+    u = ((sector[1] << 8) | sector[0]) % ELV_PFLASH_SEED_MODULO
+    return bytes(
+        (
+            sector[u + 0] ^ sector[u + 1] ^ sector[u + 2],
+            sector[u + 4] ^ sector[u + 6] ^ sector[u + 9],
+            sector[u + 5] ^ sector[u + 7] ^ sector[u + 8],
+            sector[u + 11] ^ sector[u + 12] ^ sector[u + 14],
+            sector[u + 10] ^ sector[u + 13] ^ sector[u + 15],
+            sector[u + 16] ^ sector[u + 17] ^ sector[u + 19],
+            sector[u + 18] ^ sector[u + 20] ^ sector[u + 23],
+            sector[u + 20] ^ sector[u + 21] ^ sector[u + 25],
+            sector[u + 24] ^ sector[u + 27] ^ sector[u + 30],
+            sector[u + 26] ^ sector[u + 29] ^ sector[u + 31],
+        )
+    )
+
+
 def elv_derive_eeprom_key(vaddr: int, seed10: bytes = ELV_EEH_DEFAULT_SEED10) -> bytes:
     """Derive the per-`vaddr` 16-byte AES-128 key for Marquardt EEH Data Flash (`FUN_ram_00018304` + `000183de`)."""
     if len(seed10) != 10:
@@ -568,10 +620,13 @@ def _scan_eeelib_pool(
             dir_map[va] = vl
             valid_dir_count += 1
 
-    active_records: dict[int, tuple[int, int, bytes]] = {}
-    active_crc_ok: dict[int, bool] = {}
-    all_instances: list[tuple[int, int, int, bytes]] = []
-    if valid_dir_count >= 16:
+    def _scan_pass(
+        *,
+        require_trailer: bool,
+    ) -> tuple[dict[int, tuple[int, int, bytes]], list[tuple[int, int, int, bytes]]]:
+        pass_active: dict[int, tuple[int, int, bytes]] = {}
+        pass_crc_ok: dict[int, bool] = {}
+        pass_instances: list[tuple[int, int, int, bytes]] = []
         pos = base + ELV_EEELIB_DIR_COUNT * 4
         limit = end - 16
         while pos < limit:
@@ -581,26 +636,36 @@ def _scan_eeelib_pool(
                 continue
             va, vl = struct.unpack_from("<HH", compact, pos)
             if dir_map.get(va) == vl and pos + vl + 8 <= end - 8:
-                trailer_slot = (pos + 4 + vl) // 4
-                if markers is not None and markers[trailer_slot] != 0x00000000:
-                    pos += 4
-                    continue
+                if require_trailer and markers is not None:
+                    trailer_slot = (pos + 4 + vl) // 4
+                    if markers[trailer_slot] != 0x00000000:
+                        pos += 4
+                        continue
                 t_va, t_vl = struct.unpack_from("<HH", compact, pos + 4 + vl)
                 if (t_va, t_vl) == (va, vl):
                     payload = bytes(compact[pos + 4 : pos + 4 + vl])
-                    all_instances.append((pos, va, vl, payload))
+                    pass_instances.append((pos, va, vl, payload))
                     try:
                         _, _, _, _, ok = elv_decrypt_eeh_payload(va, payload, seed10=seed10)
                     except ValueError:
                         ok = False
                     # Records grow downward from end-16 toward 0x00BC: lowest offset is newest committed copy.
                     # Prefer the newest CRC-valid instance so a torn newest copy never shadows an intact prior copy.
-                    if va not in active_records or (not active_crc_ok[va] and ok):
-                        active_records[va] = (pos, vl, payload)
-                        active_crc_ok[va] = ok
+                    if va not in pass_active or (not pass_crc_ok[va] and ok):
+                        pass_active[va] = (pos, vl, payload)
+                        pass_crc_ok[va] = ok
                     pos += vl + 8
                     continue
             pos += 4
+        return pass_active, pass_instances
+
+    active_records: dict[int, tuple[int, int, bytes]] = {}
+    all_instances: list[tuple[int, int, int, bytes]] = []
+    if valid_dir_count >= 16:
+        active_records, all_instances = _scan_pass(require_trailer=markers is not None)
+        if markers is not None and not active_records:
+            # Genuine Renesas V850 64 KiB programmer dumps clear only the record header slot marker.
+            active_records, all_instances = _scan_pass(require_trailer=False)
 
     return {
         "pool_index": pool_index,
@@ -616,14 +681,105 @@ def _scan_eeelib_pool(
     }
 
 
+def _decrypt_crc_ok(vaddr: int, payload: bytes, seed10: bytes) -> bool:
+    """Return True if an EEELib record payload passes CRC-32 verification under `seed10`."""
+    try:
+        _, _, _, _, ok = elv_decrypt_eeh_payload(vaddr, payload, seed10=seed10)
+        return ok
+    except ValueError:
+        return False
+
+
+def _resolve_dflash_seed10(
+    active: dict[int, tuple[int, int, bytes]],
+    explicit_seed10: bytes | None,
+) -> tuple[bytes, bool]:
+    """Resolve the 10-byte EEH LFSR seed (`seed10`) for an active ELV EEELib pool."""
+    if explicit_seed10 is not None:
+        seed_bytes = bytes(explicit_seed10)
+        if len(seed_bytes) != 10:
+            raise ValueError(f"seed10 must be 10 bytes, got {len(seed_bytes)}")
+        return seed_bytes, seed_bytes != ELV_EEH_DEFAULT_SEED10
+
+    enc_items: list[tuple[int, bytes]] = []
+    for va, (_pos, vl, payload) in active.items():
+        if vl >= 24 and (vl - 8) % 16 == 0 and len(payload) == vl and (payload[vl - 8] & 0x02):
+            enc_items.append((va, payload))
+
+    if not enc_items:
+        return ELV_EEH_DEFAULT_SEED10, False
+
+    def_ok = sum(1 for va, pl in enc_items if _decrypt_crc_ok(va, pl, ELV_EEH_DEFAULT_SEED10))
+    if def_ok == len(enc_items):
+        return ELV_EEH_DEFAULT_SEED10, False
+
+    best_seed = ELV_EEH_DEFAULT_SEED10
+    best_ok = def_ok
+
+    priority_bytes = (0xFF, 0x00, 0x55, 0xAA)
+    for b in priority_bytes:
+        cand = bytes([b] * 10)
+        score = sum(1 for va, pl in enc_items if _decrypt_crc_ok(va, pl, cand))
+        if score > best_ok:
+            best_ok = score
+            best_seed = cand
+        if best_ok == len(enc_items) or (best_ok > def_ok and best_ok >= 2 and best_ok * 2 > len(enc_items)):
+            return best_seed, True
+
+    preferred_vaddrs = (0x0201, 0x0181, 0x0249, 0x0219, 0x07D1, 0x0809, 0x0841)
+    probes: list[tuple[int, bytes]] = []
+    seen_probe_va: set[int] = set()
+    enc_map = dict(enc_items)
+    for va in preferred_vaddrs:
+        if va in enc_map and va not in seen_probe_va:
+            probes.append((va, enc_map[va]))
+            seen_probe_va.add(va)
+            if len(probes) == 3:
+                break
+    if len(probes) < 3:
+        for va, pl in enc_items:
+            if va not in seen_probe_va:
+                probes.append((va, pl))
+                seen_probe_va.add(va)
+                if len(probes) == 3:
+                    break
+
+    tried = {0x17, *priority_bytes}
+    remaining_bytes = [b for b in range(256) if b not in tried]
+
+    for probe_va, probe_pl in probes:
+        for b in remaining_bytes:
+            cand = bytes([b] * 10)
+            if not _decrypt_crc_ok(probe_va, probe_pl, cand):
+                continue
+            score = sum(1 for va, pl in enc_items if _decrypt_crc_ok(va, pl, cand))
+            if score > best_ok:
+                best_ok = score
+                best_seed = cand
+            if best_ok == len(enc_items) or (
+                best_ok > def_ok and best_ok >= 2 and best_ok * 2 > len(enc_items)
+            ):
+                return best_seed, True
+        if best_ok > def_ok and (best_ok == len(enc_items) or best_ok >= 2):
+            return best_seed, True
+
+    return ELV_EEH_DEFAULT_SEED10, False
+
+
 def _select_active_pool(
     compact: bytes | bytearray,
     markers: list[int] | None,
     *,
-    seed10: bytes = ELV_EEH_DEFAULT_SEED10,
+    seed10: bytes | str | None = None,
 ) -> tuple[dict[str, Any], dict[int, dict[str, Any]]]:
-    p0 = _scan_eeelib_pool(compact, markers, 0, seed10=seed10)
-    p1 = _scan_eeelib_pool(compact, markers, 1, seed10=seed10)
+    explicit_seed: bytes | None = None
+    if seed10 is not None:
+        explicit_seed = _norm_hex_bytes(seed10, 10, "seed10")
+    scan_seed = explicit_seed if explicit_seed is not None else ELV_EEH_DEFAULT_SEED10
+
+    p0 = _scan_eeelib_pool(compact, markers, 0, seed10=scan_seed)
+    p1 = _scan_eeelib_pool(compact, markers, 1, seed10=scan_seed)
+    pools = {0: p0, 1: p1}
 
     def _score(p: dict[str, Any]) -> tuple[int, int, int, int]:
         return (
@@ -648,7 +804,15 @@ def _select_active_pool(
             chosen = p0
     if chosen["valid_dir_count"] < 16 or not chosen["active_records"]:
         raise ValueError("No valid Marquardt ELV EEELib pool found in Data Flash dump")
-    return chosen, {0: p0, 1: p1}
+
+    eff_seed10, detected = _resolve_dflash_seed10(chosen["active_records"], explicit_seed)
+    if explicit_seed is None and eff_seed10 != ELV_EEH_DEFAULT_SEED10:
+        chosen = _scan_eeelib_pool(compact, markers, chosen["pool_index"], seed10=eff_seed10)
+        pools[chosen["pool_index"]] = chosen
+
+    chosen["seed10"] = eff_seed10
+    chosen["seed10_detected"] = detected
+    return chosen, pools
 
 
 def _select_valid_triple_copy(
@@ -676,25 +840,28 @@ def _select_valid_triple_copy(
     return valid_copies[0]
 
 
-def elv_is_dflash_bytes(raw: bytes) -> bool:
+def elv_is_dflash_bytes(raw: bytes, *, seed10: bytes | str | None = None) -> bool:
     """Fast structural detector for 32 KiB CAN compact or 64 KiB programmer Marquardt ELV Data Flash dumps."""
     if len(raw) not in (ELV_DFLASH_COMPACT_SIZE, ELV_DFLASH_RAW64K_SIZE):
         return False
     try:
         compact, markers, _ = _unpack_dflash_input(raw)
-        chosen, _ = _select_active_pool(compact, markers)
+        scan_seed = ELV_EEH_DEFAULT_SEED10 if seed10 is None else _norm_hex_bytes(seed10, 10, "seed10")
+        chosen, _ = _select_active_pool(compact, markers, seed10=scan_seed)
         active = chosen["active_records"]
-        dec0 = _select_valid_triple_copy((0x0001, 0x0069, 0x00D1), active)
-        dec34 = _select_valid_triple_copy((0x07D1, 0x0809, 0x0841), active)
-        return dec0 is not None and dec34 is not None
+        dec0 = _select_valid_triple_copy((0x0001, 0x0069, 0x00D1), active, scan_seed)
+        has_block34 = any(va in active for va in (0x07D1, 0x0809, 0x0841))
+        return dec0 is not None and has_block34
     except Exception:
         return False
 
 
-def elv_parse_dflash(raw: bytes, *, seed10: bytes = ELV_EEH_DEFAULT_SEED10) -> dict[str, Any]:
+def elv_parse_dflash(raw: bytes, *, seed10: bytes | str | None = None) -> dict[str, Any]:
     """Decode and verify all 47 EEELib records of a 32 KiB or 64 KiB Marquardt 3Q0 905 861 Data Flash dump."""
     compact, markers, fmt = _unpack_dflash_input(raw)
     chosen, pools = _select_active_pool(compact, markers, seed10=seed10)
+    eff_seed10: bytes = chosen["seed10"]
+    seed10_detected: bool = bool(chosen["seed10_detected"])
     active = chosen["active_records"]
     dir_entries: list[tuple[int, int, int]] = chosen["dir_entries"]
 
@@ -717,7 +884,7 @@ def elv_parse_dflash(raw: bytes, *, seed10: bytes = ELV_EEH_DEFAULT_SEED10) -> d
             )
             continue
         pos, _, payload = active[va]
-        dec, flags, scrc, ccrc, ok = elv_decrypt_eeh_payload(va, payload, seed10=seed10)
+        dec, flags, scrc, ccrc, ok = elv_decrypt_eeh_payload(va, payload, seed10=eff_seed10)
         if ok:
             crc_valid_count += 1
         decrypted_by_vaddr[va] = dec
@@ -759,13 +926,8 @@ def elv_parse_dflash(raw: bytes, *, seed10: bytes = ELV_EEH_DEFAULT_SEED10) -> d
         )
 
     def _best_block(vaddrs: tuple[int, ...]) -> bytes:
-        voted = _select_valid_triple_copy(vaddrs, active, seed10)
-        if voted is not None:
-            return voted
-        for v in vaddrs:
-            if v in decrypted_by_vaddr:
-                return decrypted_by_vaddr[v]
-        return b""
+        voted = _select_valid_triple_copy(vaddrs, active, eff_seed10)
+        return voted if voted is not None else b""
 
     dec0 = _best_block((0x0001, 0x0069, 0x00D1))
     dec1 = _best_block((0x0139,))
@@ -845,6 +1007,8 @@ def elv_parse_dflash(raw: bytes, *, seed10: bytes = ELV_EEH_DEFAULT_SEED10) -> d
         if rec_id >= len(dir_entries):
             break
         _, va, _ = dir_entries[rec_id]
+        if not crc_ok_by_vaddr.get(va, False):
+            continue
         dec_slot = decrypted_by_vaddr.get(va)
         if not dec_slot or len(dec_slot) < 4:
             continue
@@ -873,6 +1037,10 @@ def elv_parse_dflash(raw: bytes, *, seed10: bytes = ELV_EEH_DEFAULT_SEED10) -> d
             }
         )
 
+    enc_records = [r for r in records_out if r.get("present") and (r.get("flags", 0) & 0x02)]
+    enc_valid_count = sum(1 for r in enc_records if r.get("crc_ok"))
+    enc_total_count = len(enc_records)
+
     return {
         "format": fmt,
         "size": len(raw),
@@ -881,9 +1049,14 @@ def elv_parse_dflash(raw: bytes, *, seed10: bytes = ELV_EEH_DEFAULT_SEED10) -> d
         "pool0_counter": pools[0]["counter_hex"],
         "pool1_counter": pools[1]["counter_hex"],
         "total_committed_instances": len(chosen["all_instances"]),
+        "seed10_hex": eff_seed10.hex().upper(),
+        "seed10_detected": seed10_detected,
         "crc_valid_count": crc_valid_count,
         "crc_total_count": len(dir_entries),
         "all_crc_ok": crc_valid_count == len(dir_entries),
+        "encrypted_crc_valid_count": enc_valid_count,
+        "encrypted_crc_total_count": enc_total_count,
+        "encrypted_crc_ok": enc_total_count > 0 and enc_valid_count == enc_total_count,
         "triple_copy_checks": triple_checks,
         "triple_copy_ok": all(triple_checks.values()),
         "identity": {
@@ -901,8 +1074,10 @@ def elv_parse_dflash(raw: bytes, *, seed10: bytes = ELV_EEH_DEFAULT_SEED10) -> d
             "dataset_pn": dataset_pn,
             "reprog_flag": reprog_flag_byte,
             "app_valid_byte": app_valid_byte,
+            "block00_crc_ok": bool(dec0),
         },
         "block34": {
+            "crc_ok": bool(dec34),
             "vin": vin,
             "slot_a_hex": slot_a_bytes.hex().upper(),
             "power_class": power_class,
@@ -916,6 +1091,7 @@ def elv_parse_dflash(raw: bytes, *, seed10: bytes = ELV_EEH_DEFAULT_SEED10) -> d
             "mode_label": elv_mode_label(mode),
         },
         "block04": {
+            "crc_ok": bool(dec4),
             "idp_hex": idp_bytes.hex().upper(),
             "idac_hex": idac_bytes.hex().upper(),
             "idac_state": idac_state,
@@ -924,17 +1100,20 @@ def elv_parse_dflash(raw: bytes, *, seed10: bytes = ELV_EEH_DEFAULT_SEED10) -> d
             "last_r_hex": last_r_bytes.hex().upper(),
         },
         "block02": {
+            "crc_ok": bool(dec2),
             "lockout_timers_hex": lockout_timers_hex,
             "error_counters_hex": error_counters_hex,
             "virgin_opens_left": virgin_opens_left,
         },
         "block31": {
+            "crc_ok": bool(dec31),
             "bolt_state": bolt_state,
             "bolt_state_hex": f"0x{bolt_state:02X}" if bolt_state is not None else None,
             "bolt_state_label": elv_bolt_state_label(bolt_state),
             "lock_cycles": lock_cycles,
         },
         "block32": {
+            "crc_ok": bool(dec32),
             "reset_counter": reset_counter,
             "dem_fault_mask_hex": dem_fault_mask_hex,
         },
@@ -947,11 +1126,12 @@ def elv_update_dflash_records(
     raw: bytes,
     updates: dict[int, bytes],
     *,
-    seed10: bytes = ELV_EEH_DEFAULT_SEED10,
+    seed10: bytes | str | None = None,
 ) -> bytes:
     """Rebuild all committed copies of each updated `vaddr` in the active EEELib pool, preserving 32K or 64K format."""
     compact, markers, fmt = _unpack_dflash_input(raw)
     chosen, _ = _select_active_pool(compact, markers, seed10=seed10)
+    eff_seed10: bytes = chosen["seed10"]
     active = chosen["active_records"]
     all_instances: list[tuple[int, int, int, bytes]] = chosen["all_instances"]
 
@@ -985,7 +1165,7 @@ def elv_update_dflash_records(
                 continue
             seen.add(key)
             try:
-                _, cand_flags, _, _, ok = elv_decrypt_eeh_payload(cand_va, cand_pl, seed10=seed10)
+                _, cand_flags, _, _, ok = elv_decrypt_eeh_payload(cand_va, cand_pl, seed10=eff_seed10)
             except ValueError:
                 continue
             if ok:
@@ -1012,7 +1192,7 @@ def elv_update_dflash_records(
         if va not in resolved_meta:
             resolved_meta[va] = _resolve_valid_flags_tail(va, vl, old_payload)
         flags, tail3 = resolved_meta[va]
-        new_payload = elv_build_eeh_payload(va, new_dec, flags, tail3, seed10=seed10)
+        new_payload = elv_build_eeh_payload(va, new_dec, flags, tail3, seed10=eff_seed10)
         compact[pos + 4 : pos + 4 + vl] = new_payload
         touched.add(va)
 
@@ -1031,14 +1211,15 @@ def elv_virginize_dflash(
     raw: bytes,
     *,
     virgin_k5: bytes | str | None = None,
-    seed10: bytes = ELV_EEH_DEFAULT_SEED10,
+    seed10: bytes | str | None = None,
 ) -> bytes:
     """Offline Virginizer (`Mode 2 -> Mode 1`): clears VIN/IDac/lockouts and sets Virgin state across all triple copies."""
     compact, markers, _ = _unpack_dflash_input(raw)
     chosen, _ = _select_active_pool(compact, markers, seed10=seed10)
+    eff_seed10: bytes = chosen["seed10"]
     active = chosen["active_records"]
 
-    dec4 = _select_valid_triple_copy((0x0201, 0x0219, 0x0231), active, seed10)
+    dec4 = _select_valid_triple_copy((0x0201, 0x0219, 0x0231), active, eff_seed10)
     if dec4 is None:
         raise ValueError(
             tr(
@@ -1048,7 +1229,7 @@ def elv_virginize_dflash(
                 "aborted to avoid sealing a corrupted IDp into all 3 copies.",
             )
         )
-    dec34 = _select_valid_triple_copy((0x07D1, 0x0809, 0x0841), active, seed10)
+    dec34 = _select_valid_triple_copy((0x07D1, 0x0809, 0x0841), active, eff_seed10)
     if dec34 is None:
         raise ValueError(
             tr(
@@ -1084,7 +1265,7 @@ def elv_virginize_dflash(
         0x0809: new_dec34,
         0x0841: new_dec34,
     }
-    return elv_update_dflash_records(raw, updates, seed10=seed10)
+    return elv_update_dflash_records(raw, updates, seed10=eff_seed10)
 
 
 def elv_adapt_dflash(
@@ -1096,14 +1277,15 @@ def elv_adapt_dflash(
     idac: bytes | str | None = None,
     config_byte: int | None = None,
     brand_byte: int | None = None,
-    seed10: bytes = ELV_EEH_DEFAULT_SEED10,
+    seed10: bytes | str | None = None,
 ) -> bytes:
     """Offline direct vehicle adapter: writes VIN, `K_5 / Slot A`, `PowerClass`, `Mode=2`, and `IDac` (or auto-learn)."""
     compact, markers, _ = _unpack_dflash_input(raw)
     chosen, _ = _select_active_pool(compact, markers, seed10=seed10)
+    eff_seed10: bytes = chosen["seed10"]
     active = chosen["active_records"]
 
-    dec4 = _select_valid_triple_copy((0x0201, 0x0219, 0x0231), active, seed10)
+    dec4 = _select_valid_triple_copy((0x0201, 0x0219, 0x0231), active, eff_seed10)
     if dec4 is None:
         raise ValueError(
             tr(
@@ -1113,7 +1295,7 @@ def elv_adapt_dflash(
                 "aborted to avoid sealing a corrupted IDp into all 3 copies.",
             )
         )
-    dec34 = _select_valid_triple_copy((0x07D1, 0x0809, 0x0841), active, seed10)
+    dec34 = _select_valid_triple_copy((0x07D1, 0x0809, 0x0841), active, eff_seed10)
     if dec34 is None:
         raise ValueError(
             tr(
@@ -1169,7 +1351,7 @@ def elv_adapt_dflash(
         0x0809: new_dec34,
         0x0841: new_dec34,
     }
-    return elv_update_dflash_records(raw, updates, seed10=seed10)
+    return elv_update_dflash_records(raw, updates, seed10=eff_seed10)
 
 
 # ────────────────────────────── Online UDS & CAN Protocol Builders ──────────────────────────────
@@ -1433,7 +1615,7 @@ def elv_build_dev_mem_read_frame(addr: int, length: int = 8) -> bytes:
 
 
 def elv_decode_status_dids(raw_dids: dict[int, bytes]) -> dict[str, Any]:
-    """Decode live ELV UDS status DIDs (`1105`, `02ED`, `02EE`, `02EF`, `02E0`, `02F9`, `2C8B`, `1109`, `0600`, `F1DF`)."""
+    """Decode live ELV UDS status DIDs (`1105`, `1108`, `02ED`, `02EE`, `02EF`, `02E0`, `02F9`, `2C8B`, `1109`, `0600`, `F1DF`)."""
     out: dict[str, Any] = {
         "raw_dids": {f"{k:04X}": bytes(v).hex().upper() for k, v in sorted(raw_dids.items())},
     }
@@ -1443,6 +1625,9 @@ def elv_decode_status_dids(raw_dids: dict[int, bytes]) -> dict[str, Any]:
         out["mode"] = mode
         out["mode_hex"] = f"0x{mode:02X}"
         out["mode_label"] = elv_mode_label(mode)
+
+    if 0x1108 in raw_dids and len(raw_dids[0x1108]) >= 2:
+        out["virgin_opens_left"] = struct.unpack_from(">H", raw_dids[0x1108], 0)[0]
 
     if 0x02ED in raw_dids and len(raw_dids[0x02ED]) >= 4:
         d = raw_dids[0x02ED]
@@ -1657,7 +1842,7 @@ elv_support_info = elv_detect_profile
 
 
 def elv_detect_folder_files(folder: Path) -> dict[str, Path]:
-    """Find ELV Data Flash dump (32 KiB or 64 KiB) and optional `elv_report.json` inside `folder`."""
+    """Find ELV Data Flash dump (32 KiB or 64 KiB), optional 256 KiB PFLASH dump, and `elv_report.json` inside `folder`."""
     found: dict[str, Path] = {}
     if not folder.is_dir():
         return found
@@ -1680,18 +1865,19 @@ def elv_detect_folder_files(folder: Path) -> dict[str, Path]:
             except OSError:
                 pass
 
-    if "dflash" not in found:
-        for cand in sorted(folder.iterdir()):
-            if not cand.is_file() or cand.suffix.lower() not in (".bin", ".raw"):
-                continue
-            try:
-                sz = cand.stat().st_size
-                if sz in (ELV_DFLASH_COMPACT_SIZE, ELV_DFLASH_RAW64K_SIZE):
-                    if elv_is_dflash_bytes(cand.read_bytes()):
-                        found["dflash"] = cand
-                        break
-            except OSError:
-                continue
+    for cand in sorted(folder.iterdir()):
+        if not cand.is_file() or cand.suffix.lower() not in (".bin", ".raw"):
+            continue
+        try:
+            sz = cand.stat().st_size
+            if "dflash" not in found and sz in (ELV_DFLASH_COMPACT_SIZE, ELV_DFLASH_RAW64K_SIZE):
+                if elv_is_dflash_bytes(cand.read_bytes()):
+                    found["dflash"] = cand
+            elif "pflash" not in found and sz == ELV_PFLASH_SIZE:
+                if elv_is_pflash_bytes(cand.read_bytes()):
+                    found["pflash"] = cand
+        except OSError:
+            continue
 
     for jname in ("elv_report.json", "elv_read_report.json", "elv_backup_report.json"):
         jcand = folder / jname

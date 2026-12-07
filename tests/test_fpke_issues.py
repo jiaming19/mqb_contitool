@@ -1,4 +1,4 @@
-"""Regression tests for FPK_E (17) cluster profiles, classification, and EC arming rejections (#121, #130, #134, #149, #154)."""
+"""Regression tests for FPK_E (17) cluster profiles, classification, EC arming rejections, and bench NM wake (#121, #130, #134, #149, #154, #191, #196, #222)."""
 
 from __future__ import annotations
 
@@ -18,9 +18,16 @@ from contitool.can.fpke import (
     FPKE_1703_TEMPLATE_SHA256,
     FPKE_ARM_ID,
     FPKE_ARM_RESPONSE_ID,
+    FPKE_NM_WAKE_DATA,
+    FPKE_NM_WAKE_ID,
     FPKE_PROFILES,
+    FPKE_UDS_TX_ID,
     FpkeCanLink,
+    _applet_ram_guard,
     _refine_link_profile_from_stack,
+    _resolve_link_profile,
+    _scan_live_saved_return,
+    build_fpke_drive_frame,
     can_fpke_full_read,
     can_fpke_write_dflash,
     close_active_fpke_link,
@@ -477,7 +484,7 @@ def test_issue_147_sw4193_profile_read_write_and_stack_refinement(tmp_path: Path
     assert p4193["level_address"] == 0xFEDFCBEF
     assert p4193["forged_ptr"] == 0xFEDFCBE9
     assert p4193["applet_entry"] == 0xFEDFB900
-    assert p4193["saved_return"] == 0xFEDC3378
+    assert p4193["saved_return"] == 0xFEDC90A4
     assert p4193["caller_return"] == 0x0009C970
     assert p4193["caller_r29"] == 0xFEDFCC8C
     assert p4193["ram_eel67_addr"] == 0xFEDFCB04
@@ -520,7 +527,7 @@ def test_issue_147_sw4193_profile_read_write_and_stack_refinement(tmp_path: Path
         fazit=b"VD1-00007.01.21********",
         odx=b"EV_DashBoardVDDMQBA0",
     )
-    assert bus.ram[0xFEDC3378] == bytes.fromhex("70c90900")
+    assert bus.ram[0xFEDC90A4] == bytes.fromhex("70c90900")
 
     read_rep = can_fpke_full_read(
         "fake",
@@ -552,10 +559,266 @@ def test_issue_147_sw4193_profile_read_write_and_stack_refinement(tmp_path: Path
     assert write_rep["sw_profile"] == "4193"
     assert analyze_fpke_dflash(bus.dflash)["metadata"]["odometer_km"] == 41_930
 
-    # Stack refinement: starting on '4320' while stack at 0xFEDC3378 holds 70c90900 auto-switches to '4193'
+    # Stack refinement: starting on '4320' while stack at 0xFEDC90A4 holds 70c90900 auto-switches to '4193'
     bus.vendor_level = 8
     with FpkeCanLink("fake", bus=bus, sw_profile="4320") as link:
         refined = _refine_link_profile_from_stack(link, force=True)
         assert refined["name"] == "4193"
         assert link.sw_profile == "4193"
+
+
+def test_issue_176_sw4193_saved_return_and_live_stack_scan(tmp_path: Path) -> None:
+    """#176: SW 4193 uses saved_return=0xFEDC90A4 and shifted live stack frames are resolved via scan."""
+
+    class ScanStackBus(FakeFpkeBus):
+        def _read_region_slice(self, addr: int, size: int) -> bytes:
+            if addr in self.ram:
+                return super()._read_region_slice(addr, size)
+            if 0xFEDC2000 <= addr < 0xFEDCD000:
+                buf = bytearray(b"\x55" * size)
+                for k, val in self.ram.items():
+                    if addr <= k < addr + size:
+                        end = min(len(val), addr + size - k)
+                        buf[k - addr : k - addr + end] = val[:end]
+                return bytes(buf)
+            return super()._read_region_slice(addr, size)
+
+    # (a) SW 4193 saved_return is 0xFEDC90A4 and reads cleanly when 0xFEDC3378 holds 0x55555555
+    p4193 = fpke_get_profile("4193")
+    assert p4193["saved_return"] == 0xFEDC90A4
+    ident_4193 = [
+        {"did": "F187", "value": "6F0920790A"},
+        {"did": "F189", "value": "4193"},
+        {"did": "F197", "value": "KOMBI"},
+        {"did": "F17C", "value": "VD1-00007.01.21********"},
+        {"did": "F19E", "value": "EV_DashBoardVDDMQBA0"},
+    ]
+    close_active_fpke_link()
+    bus_4193 = ScanStackBus(sw_profile="4193")
+    bus_4193.ident_map[0xF187] = b"6F0920790A "
+    bus_4193.ident_map[0xF191] = b"6F0920790A "
+    bus_4193.ident_map[0xF189] = b"4193"
+    bus_4193.ident_map[0xF197] = b"KOMBI       "
+    bus_4193.ident_map[0xF17C] = b"VD1-00007.01.21********"
+    bus_4193.ident_map[0xF19E] = b"EV_DashBoardVDDMQBA0"
+    bus_4193.ram[0xFEDC3378] = b"\x55\x55\x55\x55"
+    bus_4193.ram[0xFEDC90A4] = bytes.fromhex("70c90900")
+    read_rep = can_fpke_full_read(
+        "fake",
+        session_dir=tmp_path / "read_176",
+        frame_delay=0.0,
+        wake_seconds=0.0,
+        use_stream=True,
+        ident=ident_4193,
+        bus=bus_4193,
+    )
+    assert read_rep["sw_profile"] == "4193"
+
+    # (b) Shifted unique caller_return inside 0xFEDC2000..0xFEDCD000 is found and _applet_ram_guard succeeds
+    p83a = fpke_get_profile("83a")
+    caller_le = int(p83a["caller_return"]).to_bytes(4, "little")
+    shifted_addr = 0xFEDC8820
+    bus_shifted = ScanStackBus(sw_profile="83a")
+    bus_shifted.vendor_level = 8
+    bus_shifted.ram[int(p83a["saved_return"])] = b"\x55\x55\x55\x55"
+    bus_shifted.ram[shifted_addr] = caller_le
+    with FpkeCanLink("fake", bus=bus_shifted, sw_profile="83a") as link:
+        found = _scan_live_saved_return(link, p83a)
+        assert found == shifted_addr
+        assert _resolve_link_profile(link)["saved_return"] == shifted_addr
+
+        link._resolved_saved_return = None
+        with _applet_ram_guard(link, b"\x00" * 16) as state:
+            assert _resolve_link_profile(link)["saved_return"] == shifted_addr
+            assert "payload" in state
+        assert state["ram_restored"] is True
+
+    # (c) Missing or duplicated caller_return in the scan window raises RuntimeError
+    bus_missing = ScanStackBus(sw_profile="83a")
+    bus_missing.vendor_level = 8
+    bus_missing.ram[int(p83a["saved_return"])] = b"\x55\x55\x55\x55"
+    with FpkeCanLink("fake", bus=bus_missing, sw_profile="83a") as link:
+        with pytest.raises(RuntimeError, match="Unexpected saved return"):
+            with _applet_ram_guard(link, b"\x00" * 16):
+                pass
+
+    bus_dup = ScanStackBus(sw_profile="83a")
+    bus_dup.vendor_level = 8
+    bus_dup.ram[int(p83a["saved_return"])] = b"\x55\x55\x55\x55"
+    bus_dup.ram[0xFEDC8820] = caller_le
+    bus_dup.ram[0xFEDC9420] = caller_le
+    with FpkeCanLink("fake", bus=bus_dup, sw_profile="83a") as link:
+        with pytest.raises(RuntimeError, match="Unexpected saved return"):
+            with _applet_ram_guard(link, b"\x00" * 16):
+                pass
+
+
+def test_issue_196_fpke_5400_and_4320_target_labels() -> None:
+    """#196: 83A920800B ships with SW 4320 (not 5400); verify corrected target_label strings on both profiles."""
+    assert FPKE_PROFILES["5400"]["target_label"] == "Audi FPK_E SW 5400 (83A920700D)"
+    assert FPKE_PROFILES["4320"]["target_label"] == "Audi FPK_E SW 4320 (83A920700B / 83A920800B)"
+
+
+def test_issues_191_222_fpke_keepalive_sends_nm_wake_valid_crc_3c0_and_retries_1003(monkeypatch: pytest.MonkeyPatch) -> None:
+    """#191/#222: solo bench FPK_E clusters require MQB AUTOSAR NM (0x1B000010) + valid-CRC rolling 0x3C0
+    to wake from CAN sleep after a J533 bridge switch, and fpke_establish_level8 retries 10 03 once after an extra wake burst."""
+    from contitool.can import fpke as fpke_mod
+    from contitool.can import transport as transport_mod
+
+    class BenchSleepingFpkeBus(FakeFpkeBus):
+        def __init__(self) -> None:
+            super().__init__(sw_profile="83a")
+            self.nm_frames: list[tuple[bool, bytes]] = []
+            self.kl15_frames: list[bytes] = []
+            self.uds_1003_count = 0
+
+        def send(self, msg: can.Message, timeout: float | None = None) -> None:
+            if msg.arbitration_id == FPKE_NM_WAKE_ID:
+                self.nm_frames.append((bool(msg.is_extended_id), bytes(msg.data)))
+                return
+            if msg.arbitration_id == 0x3C0:
+                self.kl15_frames.append(bytes(msg.data))
+                return
+            if msg.arbitration_id == FPKE_UDS_TX_ID and bytes(msg.data)[:3] == b"\x02\x10\x03":
+                self.uds_1003_count += 1
+                if self.uds_1003_count == 1:
+                    # Simulate bench cluster still waking up on first 10 03 (drop reply -> TimeoutError)
+                    return
+            super().send(msg, timeout=timeout)
+
+    # Speed up UDS timeout on the dropped first 10 03 so test runs in milliseconds
+    orig_recv = fpke_mod.FpkeCanLink.receive_frame
+
+    def _fast_recv(self, identifier: int | None = None, *, extended: bool | None = None, timeout: float = 2.0):
+        return orig_recv(self, identifier, extended=extended, timeout=min(timeout, 0.03))
+
+    monkeypatch.setattr(fpke_mod.FpkeCanLink, "receive_frame", _fast_recv)
+    monkeypatch.setattr(fpke_mod.time, "sleep", lambda _s: None)
+
+    bus = BenchSleepingFpkeBus()
+    with FpkeCanLink("fake", bus=bus, sw_profile="83a") as link:
+        link.set_kl15(True)
+        assert (True, FPKE_NM_WAKE_DATA) in bus.nm_frames
+        assert bus.kl15_frames
+        valid_3c0_set = {build_fpke_drive_frame(0x3C0, c, kl15=True) for c in range(16)}
+        assert all(frame in valid_3c0_set for frame in bus.kl15_frames)
+
+        # Now establish Level 8 with wake_seconds > 0: first 10 03 drops, extra NM+KL15 burst fires, second 10 03 succeeds!
+        bus.nm_frames.clear()
+        bus.kl15_frames.clear()
+        res = fpke_establish_level8(link, frame_delay=0.0, wake_seconds=0.05)
+        assert res["vendor_level"] == 8
+        assert bus.uds_1003_count >= 2
+        assert (True, FPKE_NM_WAKE_DATA) in bus.nm_frames
+        assert any(frame in valid_3c0_set for frame in bus.kl15_frames)
+
+        # set_kl15(False) must also emit valid CRC8H2F 0x3C0 frames (kl15=False), never 00 00 00 00
+        bus.kl15_frames.clear()
+        link.set_kl15(False)
+        valid_off_set = {build_fpke_drive_frame(0x3C0, c, kl15=False) for c in range(16)}
+        assert len(bus.kl15_frames) == 3
+        assert all(frame in valid_off_set for frame in bus.kl15_frames)
+        assert b"\x00\x00\x00\x00" not in bus.kl15_frames
+
+    # via_gateway=True must NEVER inject Komfort NM / 0x3C0 frames even when 10 03 times out with wake_seconds > 0
+    bus_gw = BenchSleepingFpkeBus()
+    with FpkeCanLink("fake", bus=bus_gw, via_gateway=True, sw_profile="83a") as link_gw:
+        with pytest.raises(TimeoutError):
+            fpke_establish_level8(link_gw, frame_delay=0.0, wake_seconds=0.05)
+        assert bus_gw.nm_frames == []
+        assert bus_gw.kl15_frames == []
+
+
+def test_issues_223_234_mqba0_analog_clusters_route_to_kombi_vdd_not_fpke() -> None:
+    """#223 (2G0920740C SW 1360) & #234 (6F0920740A SW 2511): analog VDO MQB-A0 clusters route to 17 Kombi VDD."""
+    from contitool.core.kombi import is_kombi_ident
+
+    for pn, sw in (("2G0920740C", "1360"), ("6F0920740A", "2511"), ("2G0920860A", "1360")):
+        ident = [
+            {"did": "F187", "value": pn},
+            {"did": "F189", "value": sw},
+            {"did": "F197", "value": "KOMBI"},
+            {"did": "F17C", "value": "VDD-00001.01.19********"},
+            {"did": "F19E", "value": "EV_DashBoardVDDMQBA0"},
+        ]
+        assert is_kombi_ident(ident) is True
+
+    # Digital FPK_E clusters on EV_DashBoardVDDMQBA0 / AU27X must stay on FPK_E (is_kombi_ident == False)
+    for pn, sw, odx in (
+        ("2G0920790A", "1701", "EV_DashBoardVDDMQBA0"),
+        ("6F0920790A", "4193", "EV_DashBoardVDDMQBA0"),
+        ("2GD920320", "1703", "EV_DashBoardVDDMQBA0"),
+        ("83A920700D", "5400", "EV_DashBoardVDDMQBA0"),
+    ):
+        ident_fpke = [
+            {"did": "F187", "value": pn},
+            {"did": "F189", "value": sw},
+            {"did": "F197", "value": "KOMBI"},
+            {"did": "F17C", "value": "VDD-00002.01.20********"},
+            {"did": "F19E", "value": odx},
+        ]
+        assert is_kombi_ident(ident_fpke) is False
+        assert is_fpke_ident(ident_fpke) is True
+
+
+def test_issue_233_post_stream_14ee_rejection_diagnosed_before_uds_read() -> None:
+    """#233: if 0x1BFCA2EE emits 14 ED/EE/EF during the 967-frame 0x1BFCA2ED stream, raise clear diagnostic."""
+
+    class StreamDropRejectBus(FakeFpkeBus):
+        def send(self, msg: can.Message, timeout: float | None = None) -> None:
+            if msg.is_extended_id and msg.arbitration_id == 0x1BFCA2ED:
+                self.ed_count += 1
+                if self.ed_count == 100:
+                    self.rx.append(
+                        can.Message(
+                            arbitration_id=FPKE_ARM_RESPONSE_ID,
+                            data=bytes.fromhex("14eeffffffffffff"),
+                            is_extended_id=True,
+                        )
+                    )
+                return
+            super().send(msg, timeout=timeout)
+
+    orig_lang = get_lang()
+    try:
+        for lang, tok in (("ru", "14 EE"), ("en", "14 EE")):
+            set_lang(lang)
+            close_active_fpke_link()
+            bus = StreamDropRejectBus(sw_profile="83a")
+            with FpkeCanLink("fake", bus=bus, sw_profile="83a") as link:
+                with pytest.raises(RuntimeError) as exc_info:
+                    fpke_establish_level8(link, frame_delay=0.0, wake_seconds=0.0, post_exploit_sleep=0.0)
+                assert tok in str(exc_info.value)
+                assert "0x1BFCA2EE" in str(exc_info.value)
+    finally:
+        set_lang(orig_lang)
+
+
+def test_issue_235_dflash_write_status4_prgerr_retries_with_erase() -> None:
+    """#235: when a non-erased 64B DFlash write returns status==4 (PRGERR FSTATR=0x9000), retry with do_erase=True."""
+    from contitool.can.fpke import fpke_write_dflash_blocks_in_session
+
+    close_active_fpke_link()
+    bus = FakeFpkeBus(sw_profile="1691")
+    bus.vendor_level = 8
+    bus.idst = b"\x00\x00\x00\x00"
+    mask_mut = bytearray(bus.faci_mask)
+    mask_mut[0x100:0x140] = b"\x01" * 64
+    bus.faci_mask = bytes(mask_mut)
+
+    blk_data = bytes(range(64))
+    with FpkeCanLink("fake", bus=bus, sw_profile="1691") as link:
+        rep = fpke_write_dflash_blocks_in_session(
+            link,
+            [{"blk_off": 0x100, "do_erase": False, "prog_mask": 0xFFFF, "data": blk_data}],
+            retry_delay=0.0,
+        )
+    assert bus.faci_erases == 1
+    assert rep["blocks_erased"] == 1
+    assert rep["blocks_written"] == 1
+    assert rep["busy_retries"] == 1
+    assert bytes(bus.dflash[0x100:0x140]) == blk_data
+
+
+
 

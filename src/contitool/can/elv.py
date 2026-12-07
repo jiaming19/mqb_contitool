@@ -37,6 +37,8 @@ from contitool.core.elv import (
     ELV_GATEWAY_71_CAN_ID,
     ELV_GATEWAY_71_ENGINE_STOPPED,
     ELV_KL_STATUS_CAN_ID,
+    ELV_KN_STATUS_ID,
+    ELV_NM_OWN_ID,
     ELV_NM_WAKE_ID,
     ELV_NM_WAKE_PAYLOAD,
     ELV_UDS_EXT_RX_ID,
@@ -45,6 +47,7 @@ from contitool.core.elv import (
     ELV_UDS_TX_ID,
     ELV_WFS_ELV_CAN_ID,
     ELV_WFS_KOMBI_CAN_ID,
+    _norm_hex_bytes,
     _norm_vin17,
     _validate_u8,
     elv_bootloader_seed_to_key,
@@ -53,10 +56,15 @@ from contitool.core.elv import (
     elv_build_02e2_virgin_payload,
     elv_build_3c0_frame,
     elv_build_dev_mem_read_frame,
+    elv_build_wfs5_01b_casc_request,
     elv_build_wfs5_01b_response,
+    elv_crc32,
     elv_decode_status_dids,
     elv_detect_profile,
     elv_extract_cluster_material,
+    elv_extract_seed10_from_pflash,
+    elv_idac_state_label,
+    elv_mode_label,
     elv_parse_dflash,
     elv_verify_02f9,
     elv_verify_wfs5_01a_reply,
@@ -71,6 +79,9 @@ ELV_BRIDGE_RX_FILTER: tuple[tuple[int, bool], ...] = (
     (ELV_DEV_MEM_RX_ID, True),
     (ELV_WFS_ELV_CAN_ID, False),
 )
+
+# Live Komfort CAN frames emitted by an awake 2B ELV (OSEK-NM, KN_ELV, cyclic ELV_01 status 0x0656)
+ELV_LIVE_WAKE_IDS: frozenset[int] = frozenset({ELV_NM_OWN_ID, ELV_KN_STATUS_ID, 0x0656})
 
 ELV_PASSPORT_DIDS: tuple[tuple[str, int], ...] = (
     ("part_number", 0xF187),
@@ -89,6 +100,7 @@ ELV_PASSPORT_DIDS: tuple[tuple[str, int], ...] = (
 
 ELV_STATUS_DIDS: tuple[int, ...] = (
     0x1105,  # WFS5 Mode (0x01 Virgin, 0x02 Adapted, 0xFF Plant)
+    0x1108,  # Virgin test unlocks remaining (Block 2 bytes 6..7, uint16 BE)
     0x02ED,  # WFS5 mode/brand/version/PowerClass (10 B)
     0x02EE,  # WFS5 config/IDac locked flags (10 B)
     0x02EF,  # WFS5 lockout timers for 02E2/02E1 (6 B)
@@ -97,6 +109,14 @@ ELV_STATUS_DIDS: tuple[int, ...] = (
     0x2C8B,  # Lock cycle counter (2 B)
     0x1109,  # Bolt unlock/lock travel times in 5 ms ticks (4 B)
 )
+
+# EEH triple-copy RAM scratch buffers for Block 34 (WFS5 / K_5, 56 B = 0x38 each) on SW 0032
+ELV_RAM_BLOCK34_ADDRS: tuple[int, ...] = (0xFFFFD4D5, 0xFFFFD53D, 0xFFFFD5A5)
+# Overlapping 8-byte capture windows inside Copy 0 (0xFFFFD4D5) during UDS 11 02 boot initialization:
+#   A (+16, 0xFFFFD4E5): [VIN[16], K_5[0..6]]
+#   B (+23, 0xFFFFD4EC): [K_5[6..13]]  (1B overlap: B[0] == A[7])
+#   C (+30, 0xFFFFD4F3): [K_5[13..15], PowerClass, Config, Brand, Mode, pad0]  (1B overlap: C[0] == B[7])
+ELV_RAM_BOOT_CHUNK_ADDRS: tuple[int, int, int] = (0xFFFFD4E5, 0xFFFFD4EC, 0xFFFFD4F3)
 
 
 def _clean_ascii(raw: bytes) -> str:
@@ -127,6 +147,7 @@ class ElvCanLink(J533CanLink):
     UDS_TX_ID = ELV_UDS_TX_ID
     UDS_RX_ID = ELV_UDS_RX_ID
     UDS_FC_PAD = 0x55
+    ENGINE_STOPPED_REFRESH_S = 0.025
 
     def __init__(
         self,
@@ -151,6 +172,10 @@ class ElvCanLink(J533CanLink):
             bus=bus,
         )
         self.via_gateway = bool(via_gateway)
+        self._engine_stopped_keepalive: bool = False
+        self._engine_stopped_refresh_s: float = self.ENGINE_STOPPED_REFRESH_S
+        self._last_engine_stopped_tx: float = 0.0
+        self._sending_engine_stopped: bool = False
         if use_extended_uds:
             self.UDS_TX_ID = ELV_UDS_EXT_TX_ID
             self.UDS_RX_ID = ELV_UDS_EXT_RX_ID
@@ -206,6 +231,13 @@ class ElvCanLink(J533CanLink):
         )
 
     def send_frame(self, identifier: int, data: bytes | bytearray, pad: int | None = None) -> None:
+        if (
+            identifier == self.UDS_TX_ID
+            and self._engine_stopped_keepalive
+            and not self._sending_engine_stopped
+            and (time.monotonic() - self._last_engine_stopped_tx) >= self._engine_stopped_refresh_s
+        ):
+            self._send_engine_stopped_once()
         raw = bytes(data)
         if pad is not None and len(raw) < 8:
             raw += bytes([pad & 0xFF]) * (8 - len(raw))
@@ -214,27 +246,144 @@ class ElvCanLink(J533CanLink):
         self.bus.send(msg, timeout=FRAME_SEND_TIMEOUT)
         self.tx_frames += 1
 
+    def receive_flow_control(self, timeout: float = 2.0) -> tuple[int, int]:
+        res = super().receive_flow_control(timeout=timeout)
+        if self._engine_stopped_keepalive and not self._sending_engine_stopped:
+            self._send_engine_stopped_once()
+        return res
+
     def send_raw_frame(self, identifier: int, data: bytes | bytearray, *, pad: int | None = None) -> None:
         self.send_frame(identifier, data, pad=pad)
 
     def send_elv_wake_burst(self, count: int = 3) -> None:
-        """Broadcast Komfort CAN OSEK-NM wakeup (`0x1B000010`) so a sleeping bench ELV wakes up."""
-        in_mem = _is_in_memory_bus(self)
-        for _ in range(max(1, count)):
-            with contextlib.suppress(*TRANSPORT_ERRORS):
-                self.send_raw_frame(ELV_NM_WAKE_ID, ELV_NM_WAKE_PAYLOAD)
-            if not in_mem:
-                time.sleep(0.02)
-        if not in_mem:
-            time.sleep(0.06)
+        """Broadcast Komfort CAN OSEK-NM wakeup (`0x1B000010`) so a sleeping bench ELV wakes up.
 
-    def send_engine_stopped_burst(self, count: int = 4) -> None:
-        """Send `0x3DC Gateway_71` (`01 00 00 00 00 00`) engine-stopped frames required before `2E 02E2`."""
-        for _ in range(max(1, count)):
+        Real Marquardt `3Q0 905 861` cold wakeup latency observed on hardware is ~85-148 ms.
+        On live buses, send `0x1B000010` spaced ~35 ms apart while polling for live ELV frames
+        (`0x1B000031`, `0x17F00031`, `0x0656`), returning early once the ECU is awake or after
+        ~0.24 s (<= 0.26 s).
+        """
+        if self._hw_uds or self._should_use_hw_uds():
+            return
+        n_frames = max(1, count)
+        if _is_in_memory_bus(self):
+            for _ in range(n_frames):
+                with contextlib.suppress(*TRANSPORT_ERRORS):
+                    self.send_raw_frame(ELV_NM_WAKE_ID, ELV_NM_WAKE_PAYLOAD)
+            return
+
+        wake_interval = 0.035
+        max_wait = 0.24
+        poll_slice = 0.015
+        settle_s = 0.03
+
+        start = time.monotonic()
+        deadline = start + max_wait
+        sent = 0
+        next_tx = start
+
+        while True:
+            now = time.monotonic()
+            if sent < n_frames and now >= next_tx:
+                with contextlib.suppress(*TRANSPORT_ERRORS):
+                    self.send_raw_frame(ELV_NM_WAKE_ID, ELV_NM_WAKE_PAYLOAD)
+                sent += 1
+                next_tx = time.monotonic() + wake_interval
+                now = time.monotonic()
+
+            rem = deadline - now
+            if rem <= 0:
+                break
+
+            wait = min(poll_slice, rem)
+            if sent < n_frames:
+                to_next = next_tx - now
+                if to_next <= 0:
+                    continue
+                wait = min(wait, to_next)
+
+            t_before = time.monotonic()
+            try:
+                msg = self.bus.recv(timeout=wait)
+            except TRANSPORT_ERRORS:
+                msg = None
+            if msg is None:
+                if (time.monotonic() - t_before) < 0.001:
+                    rem_after = deadline - time.monotonic()
+                    if rem_after > 0:
+                        time.sleep(min(wait, rem_after))
+                continue
+
+            raw = bytes(msg.data)
+            self.rx_frames += 1
+            self._write_trace("rx", msg.arbitration_id, msg.dlc, raw)
+            if msg.arbitration_id in ELV_LIVE_WAKE_IDS:
+                time.sleep(settle_s)
+                return
+
+    def _send_engine_stopped_once(self) -> None:
+        """Send one `0x3DC Gateway_71` engine-stopped frame with re-entrancy protection."""
+        if self._sending_engine_stopped:
+            return
+        self._sending_engine_stopped = True
+        try:
             with contextlib.suppress(*TRANSPORT_ERRORS):
                 self.send_raw_frame(ELV_GATEWAY_71_CAN_ID, ELV_GATEWAY_71_ENGINE_STOPPED)
-            if not _is_in_memory_bus(self):
+                self._last_engine_stopped_tx = time.monotonic()
+        finally:
+            self._sending_engine_stopped = False
+
+    def send_engine_stopped_burst(self, count: int = 4) -> None:
+        """Send `0x3DC Gateway_71` (`01 00 00 00 00 00 00 00`) engine-stopped frames required before `2E 02E2`."""
+        total = max(1, count)
+        in_mem = _is_in_memory_bus(self)
+        for idx in range(total):
+            self._send_engine_stopped_once()
+            if not in_mem and idx + 1 < total:
                 time.sleep(0.025)
+
+    def send_02e2_preconditions(self, count: int = 4, *, min_spacing: float = 0.020) -> None:
+        """Interleave `0x3C0` (`KL_S=0, KL_15=0`, rolling BZ) and 8-byte `0x3DC` immediately before `2E 02E2`.
+
+        Maintains `min_spacing` between pairs on fast adapters (so ELV's 5 ms CAN tick observes rolling BZ)
+        without adding trailing wait after the final pair or extra delay on slow D-PDU adapters.
+        """
+        total = max(1, count)
+        in_mem = _is_in_memory_bus(self)
+        for idx in range(total):
+            t0 = time.monotonic()
+            self.send_kl_status(idx & 0x0F, kl_s=False, kl_15=False)
+            self._send_engine_stopped_once()
+            if not in_mem and idx + 1 < total and min_spacing > 0.0:
+                rem = min_spacing - (time.monotonic() - t0)
+                if rem > 0.0:
+                    time.sleep(rem)
+
+    @contextlib.contextmanager
+    def keep_engine_stopped_alive(
+        self,
+        *,
+        refresh_interval: float = 0.025,
+        send_initial_burst: bool = True,
+    ) -> Iterator[None]:
+        """Interleave single-threaded `0x3DC Gateway_71` refreshes during slow multi-frame `2E 02E2` transfers.
+
+        Marquardt `3Q0 905 861` SW `0032` (`0x0002827A`) times out `0x3DC` after 75 ms (15 x 5 ms ticks).
+        """
+        if self.via_gateway or self._hw_uds or self._should_use_hw_uds():
+            yield
+            return
+        if send_initial_burst:
+            self.send_engine_stopped_burst()
+        prev_keepalive = self._engine_stopped_keepalive
+        prev_refresh = self._engine_stopped_refresh_s
+        self._engine_stopped_keepalive = True
+        self._engine_stopped_refresh_s = max(0.0, float(refresh_interval))
+        try:
+            yield
+        finally:
+            self._engine_stopped_keepalive = prev_keepalive
+            self._engine_stopped_refresh_s = prev_refresh
 
     def send_kl_status(
         self,
@@ -692,6 +841,849 @@ def _verify_live_02f9(
     return check
 
 
+def _extract_block33_bytes(parsed: dict[str, Any] | None) -> bytes | None:
+    """Return the unencrypted Block 33 (`vaddr=0x0789`) payload from `parsed` if CRC-valid."""
+    if not isinstance(parsed, dict):
+        return None
+    for rec in parsed.get("records") or ():
+        if rec.get("vaddr") == 0x0789 and rec.get("crc_ok") and rec.get("data_hex"):
+            try:
+                raw = bytes.fromhex(str(rec["data_hex"]))
+            except ValueError:
+                return None
+            if len(raw) >= 48:
+                return raw
+    return None
+
+
+def _only_encrypted_eeh_failed(parsed: dict[str, Any]) -> bool:
+    """Return True when all unencrypted EEH records passed CRC-32 and only AES-encrypted records failed."""
+    total = int(parsed.get("crc_total_count") or 0)
+    valid = int(parsed.get("crc_valid_count") or 0)
+    enc_total = int(parsed.get("encrypted_crc_total_count") or 0)
+    enc_valid = int(parsed.get("encrypted_crc_valid_count") or 0)
+    unenc_total = total - enc_total
+    unenc_valid = valid - enc_valid
+    return (
+        not bool(parsed.get("all_crc_ok"))
+        and enc_total > 0
+        and not bool(parsed.get("encrypted_crc_ok", True))
+        and unenc_total > 0
+        and unenc_valid == unenc_total
+    )
+
+
+def _apply_ram_recovery_to_parsed(parsed: dict[str, Any], ram_rec: dict[str, Any]) -> None:
+    """Populate `parsed['ram_recovery']` and `parsed['block34']` with `22 02F9`-verified Block 34 fields."""
+    parsed["ram_recovery"] = ram_rec
+    parsed["block34"].update(
+        {
+            "slot_a_hex": ram_rec["slot_a_hex"],
+            "config": ram_rec["config"],
+            "config_hex": ram_rec["config_hex"],
+            "power_class": ram_rec["power_class"],
+            "power_class_hex": ram_rec["power_class_hex"],
+            "brand": ram_rec["brand"],
+            "brand_hex": ram_rec["brand_hex"],
+            "mode": ram_rec["mode"],
+            "mode_hex": f"0x{ram_rec['mode']:02X}",
+            "mode_label": elv_mode_label(ram_rec["mode"]),
+            "vin": ram_rec["vin"],
+            "ram_recovered": True,
+            "crc_ok": False,
+        }
+    )
+
+
+def _apply_wfs5_idp_recovery_to_parsed(parsed: dict[str, Any], rec: dict[str, Any]) -> None:
+    """Populate `parsed['wfs5_idp_recovery']` and `parsed['block04']` with WFS5-verified `IDp` (and `IDac`)."""
+    parsed["wfs5_idp_recovery"] = dict(rec)
+    idac_state = rec.get("idac_state")
+    b04_upd: dict[str, Any] = {
+        "idp_hex": str(rec.get("idp_hex") or "").upper(),
+        "wfs5_recovered": True,
+        "crc_ok": False,
+    }
+    if rec.get("idac_hex"):
+        b04_upd["idac_hex"] = str(rec["idac_hex"]).upper()
+    if idac_state is not None:
+        b04_upd["idac_state"] = int(idac_state)
+        b04_upd["idac_state_hex"] = f"0x{int(idac_state):02X}"
+        b04_upd["idac_state_label"] = elv_idac_state_label(int(idac_state))
+    parsed["block04"].update(b04_upd)
+
+
+def _send_02e1_reset_idac(link: ElvCanLink, k5: bytes) -> tuple[bytes, bytes]:
+    """Execute `22 02E0 -> 2E 02E1 [CRC16] 04 80` to clear learned `IDac` (`0xAA/0x55 -> 0x00`)."""
+    with contextlib.suppress(*TRANSPORT_ERRORS, UdsNegativeResponse, UnexpectedUdsResponse):
+        link.request_uds(b"\x10\x03", 0x50, timeout=1.2)
+    c_diag = link.request_uds(b"\x22\x02\xe0", 0x62, timeout=1.5)[3:7]
+    if len(c_diag) != 4 or c_diag == b"\x00\x00\x00\x00":
+        raise RuntimeError(
+            tr(
+                f"Некорректный челлендж DID 0x02E0: {c_diag.hex().upper()}",
+                f"Invalid DID 0x02E0 challenge: {c_diag.hex().upper()}",
+            )
+        )
+    cmd, arg = ELV_CMD_RESET_IDAC
+    payload_4 = elv_build_02e1_payload(k5, c_diag, cmd=cmd, arg=arg)
+    link.request_uds(b"\x2e\x02\xe1" + payload_4, 0x6E, timeout=4.0)
+    if not _is_in_memory_bus(link):
+        time.sleep(0.14)
+    return c_diag, payload_4
+
+
+def _probe_wfs5_casc_once(
+    link: ElvCanLink,
+    k5: bytes,
+    power_class: int,
+    idac_2b: bytes,
+    *,
+    exclude_r: bytes | None = None,
+    timeout: float = 0.7,
+) -> dict[str, Any]:
+    """Send one autonomous `0x01B` `'casc'` frame and verify ELV's `0x01A` Type 3 reply (`FUN_ram_000272aa`)."""
+    in_mem = _is_in_memory_bus(link)
+    while True:
+        r_chal = secrets.token_bytes(4)
+        if r_chal != b"\x00\x00\x00\x00" and r_chal != exclude_r:
+            break
+    frame_01b = elv_build_wfs5_01b_casc_request(k5, power_class, r_chal, idac_2b)
+    link.drain_rx(quick=True)
+    link.send_raw_frame(ELV_WFS_KOMBI_CAN_ID, frame_01b)
+
+    raw_01a: bytes | None = None
+    if in_mem:
+        for _ in range(32):
+            msg = link.bus.recv(timeout=0.0)
+            if msg is None:
+                break
+            raw = bytes(msg.data)
+            link.rx_frames += 1
+            link._write_trace("rx", msg.arbitration_id, msg.dlc, raw)
+            if msg.arbitration_id == ELV_WFS_ELV_CAN_ID and len(raw) >= 8 and raw[0] == 0x03:
+                raw_01a = raw[:8]
+                break
+    else:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            rem = deadline - time.monotonic()
+            msg = link.bus.recv(timeout=min(0.025, max(0.005, rem)))
+            if msg is None:
+                continue
+            raw = bytes(msg.data)
+            link.rx_frames += 1
+            link._write_trace("rx", msg.arbitration_id, msg.dlc, raw)
+            if msg.arbitration_id == ELV_WFS_ELV_CAN_ID and len(raw) >= 8 and raw[0] == 0x03:
+                raw_01a = raw[:8]
+                break
+
+    if raw_01a is None:
+        return {
+            "replied": False,
+            "ok": False,
+            "mac_match": False,
+            "auth_granted": False,
+            "state_byte": None,
+            "recovered_idp_hex": "",
+            "r_challenge": r_chal,
+            "r_challenge_hex": r_chal.hex().upper(),
+            "raw_01a_hex": "",
+        }
+
+    ver = elv_verify_wfs5_01a_reply(k5, power_class, raw_01a, r_challenge=r_chal)
+    return {
+        "replied": True,
+        "ok": bool(ver["ok"]),
+        "mac_match": bool(ver["mac_match"]),
+        "auth_granted": bool(ver["auth_granted"]),
+        "state_byte": int(ver["state_byte"]),
+        "recovered_idp_hex": str(ver["recovered_idp_hex"]).upper() if ver["ok"] else "",
+        "r_challenge": r_chal,
+        "r_challenge_hex": r_chal.hex().upper(),
+        "raw_01a_hex": raw_01a.hex().upper(),
+    }
+
+
+def _recover_idp_via_wfs5_casc(
+    link: ElvCanLink,
+    *,
+    k5: bytes,
+    power_class: int,
+    mode: int | None,
+    bolt_state: int | None,
+    idac_locked: bool | None,
+    cluster_idac: bytes | str | None = None,
+    allow_reset_idac: bool = False,
+    lock_cluster_idac: bool = False,
+    reporter: OperationReporter = NULL_REPORTER,
+) -> dict[str, Any]:
+    """Recover ELV's 2-byte partner MAC `IDp` over Komfort CAN via `0x01B` `'casc'` -> `0x01A` Type 3.
+
+    Requires 2 independent random challenges (`R1 != R2`) matching both the 16-bit WFS5 MAC and the
+    recovered 2-byte `IDp` (`2^-48` false-positive bound) before accepting the result.
+    - When `idac_locked is True` and `cluster_idac` is supplied: strictly read-only (zero ECU writes).
+    - When `idac_locked is False` (unlearned) or `allow_reset_idac=True`: performs the 2-step `0x00 -> 0x55 -> 0xAA`
+      probe and restores `idac_state -> 0x00` via `2E 02E1 (04 80)` in a `finally` block unless `lock_cluster_idac=True`.
+    """
+    in_mem = _is_in_memory_bus(link)
+    if (
+        bool(link.via_gateway)
+        or bool(getattr(link, "_hw_uds", False))
+        or bool(getattr(link.bus, "uds_only", False))
+    ):
+        return {
+            "ok": False,
+            "reason": "no_raw_komfort",
+            "message": tr(
+                "Чтение IDp (MAC ELV) по 0x01B/0x01A требует прямого подключения к Komfort CAN или RAM-моста J533.",
+                "Reading IDp (ELV MAC) via 0x01B/0x01A requires direct Komfort CAN or a J533 RAM bridge.",
+            ),
+        }
+
+    if mode != 2:
+        return {
+            "ok": False,
+            "reason": "not_adapted_mode",
+            "message": tr(
+                f"Протокол WFS5 0x01B/0x01A активен только в режиме Adapted (Mode 2), текущий режим: {elv_mode_label(mode)}.",
+                f"WFS5 0x01B/0x01A handshake requires Adapted mode (Mode 2); current mode: {elv_mode_label(mode)}.",
+            ),
+        }
+
+    if bolt_state == 0xC3:
+        return {
+            "ok": False,
+            "reason": "bolt_unlocked",
+            "message": tr(
+                "Ригель ELV открыт (0xC3): в ПО 0032 обмен 0x01B 'casc' → 0x01A Type 3 (возврат IDp) работает только при закрытом ригеле (0x5A).",
+                "ELV steering bolt is unlocked (0xC3): in SW 0032, 0x01B 'casc' → 0x01A Type 3 (IDp reply) only runs when the bolt is locked (0x5A).",
+            ),
+        }
+
+    cand_idac_b: bytes | None = (
+        _norm_hex_bytes(cluster_idac, 2, "cluster_idac") if cluster_idac is not None and str(cluster_idac).strip() else None
+    )
+
+    # ── Path A: Read-only probe when IDac is locked (0xAA) and candidate cluster_idac is supplied ──
+    preflight: dict[str, Any] | None = None
+    if idac_locked is True and cand_idac_b is not None:
+        p1 = _probe_wfs5_casc_once(link, k5, power_class, cand_idac_b)
+        if not p1["replied"] and not in_mem:
+            time.sleep(0.08)
+            p1 = _probe_wfs5_casc_once(link, k5, power_class, cand_idac_b)
+        preflight = p1
+        if p1["ok"]:
+            if not in_mem:
+                time.sleep(0.05)
+            p2 = _probe_wfs5_casc_once(link, k5, power_class, cand_idac_b, exclude_r=p1["r_challenge"])
+            if p2["ok"] and p2["recovered_idp_hex"] == p1["recovered_idp_hex"]:
+                return {
+                    "ok": True,
+                    "verified": True,
+                    "source": "wfs5_01b_casc_readonly",
+                    "idp_hex": p1["recovered_idp_hex"],
+                    "idac_hex": cand_idac_b.hex().upper(),
+                    "idac_state": 0xAA,
+                    "mutated": False,
+                    "reset_idac_before": False,
+                    "idac_restored_unlearned": False,
+                }
+        if not allow_reset_idac:
+            if not p1["replied"]:
+                return {
+                    "ok": False,
+                    "reason": "no_01a_reply",
+                    "message": tr(
+                        "ELV не ответила кадром 0x01A Type 3 на запрос 0x01B (проверьте Komfort CAN / RAM-мост и состояние ригеля 0x5A).",
+                        "ELV did not reply with 0x01A Type 3 to 0x01B probe (check Komfort CAN / RAM bridge and locked bolt 0x5A).",
+                    ),
+                }
+            if p1["state_byte"] == 0x00:
+                return {
+                    "ok": False,
+                    "reason": "bolt_unlocked_or_key_rejected",
+                    "state_byte": p1["state_byte"],
+                    "message": tr(
+                        "ELV вернула 0x01A Type 3 со статусом 0x00 — вероятно, ригель открыт (0xC3) либо не совпали K_5 / PowerClass.",
+                        "ELV replied 0x01A Type 3 with status 0x00 — steering bolt is likely unlocked (0xC3) or K_5 / PowerClass did not match.",
+                    ),
+                }
+            return {
+                "ok": False,
+                "reason": "idac_mismatch",
+                "state_byte": p1["state_byte"],
+                "message": tr(
+                    f"Указанный IDac ({cand_idac_b.hex().upper()}) не совпал с привязанной к этой ELV приборной панелью (статус 0x01A: 0x{p1['state_byte']:02X}).",
+                    f"Supplied IDac ({cand_idac_b.hex().upper()}) did not match the cluster paired to this ELV (0x01A status: 0x{p1['state_byte']:02X}).",
+                ),
+            }
+
+    # ── Path B: Unlearned (0x00) or explicitly approved 2E 02E1 reset -> 2-step learn probe -> restore 0x00 ──
+    if idac_locked is not False and not allow_reset_idac:
+        return {
+            "ok": False,
+            "reason": "idac_locked_need_idac_or_reset",
+            "message": tr(
+                "ELV привязана к приборной панели (IDac = 0xAA). Укажите известный IDac (4 HEX) для read-only чтения IDp либо разрешите сброс IDac (2E 02E1).",
+                "ELV is locked to a cluster (IDac = 0xAA). Supply the known cluster IDac (4 hex) for read-only IDp read, or allow IDac reset (2E 02E1).",
+            ),
+        }
+
+    # Read-only preflight before any 2E 02E1 reset: never clear a locked IDac if the 0x01B/0x01A
+    # channel is unreachable or the steering bolt is unlocked (state_byte == 0x00).
+    if idac_locked is True:
+        if preflight is None:
+            preflight = _probe_wfs5_casc_once(link, k5, power_class, b"\x00\x00")
+            if not preflight["replied"] and not in_mem:
+                time.sleep(0.08)
+                preflight = _probe_wfs5_casc_once(link, k5, power_class, b"\x00\x00")
+            if preflight["ok"]:
+                if not in_mem:
+                    time.sleep(0.05)
+                p2 = _probe_wfs5_casc_once(link, k5, power_class, b"\x00\x00", exclude_r=preflight["r_challenge"])
+                if p2["ok"] and p2["recovered_idp_hex"] == preflight["recovered_idp_hex"]:
+                    return {
+                        "ok": True,
+                        "verified": True,
+                        "source": "wfs5_01b_casc_readonly",
+                        "idp_hex": preflight["recovered_idp_hex"],
+                        "idac_hex": "0000",
+                        "idac_state": 0xAA,
+                        "mutated": False,
+                        "reset_idac_before": False,
+                        "idac_restored_unlearned": False,
+                    }
+        if not preflight["replied"]:
+            return {
+                "ok": False,
+                "reason": "no_01a_reply",
+                "mutated": False,
+                "message": tr(
+                    "ELV не ответила кадром 0x01A Type 3 на предварительный запрос 0x01B — сброс IDac (2E 02E1) отменён.",
+                    "ELV did not reply with 0x01A Type 3 to preflight 0x01B probe — IDac reset (2E 02E1) aborted.",
+                ),
+            }
+        if preflight["state_byte"] == 0x00:
+            return {
+                "ok": False,
+                "reason": "bolt_unlocked_or_key_rejected",
+                "state_byte": preflight["state_byte"],
+                "mutated": False,
+                "message": tr(
+                    "ELV вернула 0x01A Type 3 со статусом 0x00 (ригель открыт 0xC3 либо неверный K_5/PowerClass) — сброс IDac (2E 02E1) отменён.",
+                    "ELV replied 0x01A Type 3 with status 0x00 (steering bolt unlocked 0xC3 or wrong K_5/PowerClass) — IDac reset (2E 02E1) aborted.",
+                ),
+            }
+
+    did_reset_before = False
+    if idac_locked is not False:
+        reporter.info(
+            tr(
+                "Сброс старой привязки приборки (2E 02E1: 0xAA → 0x00) перед чтением IDp…",
+                "Resetting old cluster pairing (2E 02E1: 0xAA → 0x00) before reading IDp…",
+            )
+        )
+        _send_02e1_reset_idac(link, k5)
+        did_reset_before = True
+
+    probe_idac = cand_idac_b if cand_idac_b is not None else b"\x00\x00"
+    should_restore = not (lock_cluster_idac and cand_idac_b is not None)
+    idp_found = ""
+    last_probe: dict[str, Any] = {}
+    restore_ok: bool | None = None
+
+    try:
+        # Step 1: 0x00 -> 0x55 (or 0x55 -> 0xAA if ELV was already at 0x55)
+        p1 = _probe_wfs5_casc_once(link, k5, power_class, probe_idac)
+        last_probe = p1
+        if not in_mem:
+            time.sleep(0.10)
+
+        if p1["ok"]:
+            p_conf = _probe_wfs5_casc_once(link, k5, power_class, probe_idac, exclude_r=p1["r_challenge"])
+            last_probe = p_conf
+            if p_conf["ok"] and p_conf["recovered_idp_hex"] == p1["recovered_idp_hex"]:
+                idp_found = p1["recovered_idp_hex"]
+        elif p1["replied"] and p1["state_byte"] == 0x04:
+            # Step 2: 0x55 -> 0xAA (must use fresh R2 != R1) -> ELV reveals IDp in 0x01A Type 3
+            p2 = _probe_wfs5_casc_once(link, k5, power_class, probe_idac, exclude_r=p1["r_challenge"])
+            last_probe = p2
+            if not in_mem:
+                time.sleep(0.10)
+            if p2["ok"]:
+                # Step 3: Independent confirmation challenge R3 != R2 (2^-48 false-positive bound)
+                p3 = _probe_wfs5_casc_once(link, k5, power_class, probe_idac, exclude_r=p2["r_challenge"])
+                last_probe = p3
+                if p3["ok"] and p3["recovered_idp_hex"] == p2["recovered_idp_hex"]:
+                    idp_found = p2["recovered_idp_hex"]
+    finally:
+        if should_restore:
+            try:
+                _send_02e1_reset_idac(link, k5)
+                restore_ok = True
+                with contextlib.suppress(*TRANSPORT_ERRORS, UdsNegativeResponse, UnexpectedUdsResponse):
+                    raw_02ee = link.request_uds(b"\x22\x02\xee", 0x62, timeout=1.2)[3:]
+                    if len(raw_02ee) >= 2:
+                        restore_ok = not bool(raw_02ee[1] & 0x40)
+            except Exception as exc:  # noqa: BLE001
+                restore_ok = False
+                reporter.warning(
+                    tr(
+                        f"Не удалось вернуть IDac в состояние автообучения (0x00) после чтения IDp: {exc}",
+                        f"Failed to restore IDac back to auto-learn (0x00) after reading IDp: {exc}",
+                    )
+                )
+
+    if idp_found:
+        return {
+            "ok": True,
+            "verified": True,
+            "source": "wfs5_01b_casc_learn_restore" if should_restore else "wfs5_01b_casc_learn_lock",
+            "idp_hex": idp_found,
+            "idac_hex": "0000" if should_restore else probe_idac.hex().upper(),
+            "idac_state": 0x00 if should_restore else 0xAA,
+            "mutated": True,
+            "reset_idac_before": did_reset_before,
+            "idac_restored_unlearned": should_restore,
+            "restore_ok": restore_ok,
+        }
+
+    st_b = last_probe.get("state_byte")
+    if not last_probe.get("replied"):
+        msg = tr(
+            "ELV не ответила кадром 0x01A Type 3 при чтении IDp (проверьте Komfort CAN / RAM-мост и состояние ригеля 0x5A).",
+            "ELV did not reply with 0x01A Type 3 during IDp read (check Komfort CAN / RAM bridge and locked bolt 0x5A).",
+        )
+        reason = "no_01a_reply"
+    elif st_b == 0x00:
+        msg = tr(
+            "ELV вернула 0x01A Type 3 со статусом 0x00 — чтение IDp по 0x01B/0x01A работает только при закрытом ригеле (0x5A).",
+            "ELV replied 0x01A Type 3 with status 0x00 — IDp readout via 0x01B/0x01A requires a locked steering bolt (0x5A).",
+        )
+        reason = "bolt_unlocked_or_key_rejected"
+    else:
+        msg = tr(
+            f"Не удалось подтвердить IDp по обмену 0x01B/0x01A (статус 0x01A: {f'0x{st_b:02X}' if st_b is not None else 'нет'}).",
+            f"Could not verify IDp via 0x01B/0x01A handshake (0x01A status: {f'0x{st_b:02X}' if st_b is not None else 'none'}).",
+        )
+        reason = "wfs5_probe_failed"
+    return {
+        "ok": False,
+        "reason": reason,
+        "state_byte": st_b,
+        "mutated": True,
+        "reset_idac_before": did_reset_before,
+        "idac_restored_unlearned": should_restore,
+        "restore_ok": restore_ok,
+        "message": msg,
+    }
+
+
+def _try_recover_block34_from_ram(
+    link: ElvCanLink,
+    passport: dict[str, Any],
+    raw_dids: dict[int, bytes],
+    *,
+    parsed: dict[str, Any] | None = None,
+    reporter: OperationReporter = NULL_REPORTER,
+    allow_reset: bool = True,
+) -> tuple[dict[str, Any] | None, dict[str, Any] | None, dict[str, Any]]:
+    """Read SW 0032 EEH Block 34 RAM service buffers (passive + post-`11 02` init window) and verify via `22 02F9`."""
+    diag: dict[str, Any] = {
+        "eligible": False,
+        "stage1_tried": False,
+        "stage1_responded": False,
+        "stage2_tried": False,
+        "resets_tried": 0,
+        "reset_nrc": None,
+        "chunks_captured": 0,
+        "first_replies": [],
+        "verify_02f9_mismatch": False,
+        "recovered": False,
+        "source": None,
+    }
+    if (
+        str(passport.get("sw_version") or "").strip() != "0032"
+        or bool(passport.get("in_bootloader"))
+        or bool(getattr(link, "_hw_uds", False))
+        or bool(getattr(link.bus, "uds_only", False))
+    ):
+        return None, None, diag
+
+    diag["eligible"] = True
+    diag["stage1_tried"] = True
+
+    # ── Stage 1: Passive read of triple-copy EEH RAM scratch buffers ──
+    buf0_raw: bytes | None = None
+    for buf_idx, base_addr in enumerate(ELV_RAM_BLOCK34_ADDRS):
+        raw_buf = bytearray()
+        read_failed = False
+        for off in range(0, 56, 8):
+            try:
+                chunk = link.dev_read_memory(base_addr + off, 8, timeout=0.25, retries=2)
+            except (*TRANSPORT_ERRORS, ValueError):
+                if buf_idx == 0 and off == 0:
+                    return None, None, diag
+                read_failed = True
+                break
+            diag["stage1_responded"] = True
+            raw_buf.extend(chunk)
+        if read_failed or len(raw_buf) != 56:
+            continue
+
+        buf = bytes(raw_buf)
+        if buf_idx == 0:
+            buf0_raw = buf
+        flags = buf[48]
+        if (flags & 0x0B) != 0x0B:
+            continue
+        if struct.unpack_from(">I", buf, 49)[0] != elv_crc32(buf[:48] + bytes([flags])):
+            continue
+
+        k5 = buf[17:33]
+        pc = buf[33]
+        cfg = buf[34]
+        brand = buf[35]
+        mode = buf[36]
+        vin = _clean_ascii(buf[0:17])
+
+        chk = _verify_live_02f9(link, k5, passport, raw_dids)
+        if chk.get("verified") is True and chk.get("match") is True:
+            rec_info = {
+                "source": "ram_eeh_scratch",
+                "addr_hex": f"0x{base_addr:08X}",
+                "vin": vin,
+                "slot_a_hex": k5.hex().upper(),
+                "power_class": pc,
+                "power_class_hex": f"0x{pc:02X}",
+                "config": cfg,
+                "config_hex": f"0x{cfg:02X}",
+                "brand": brand,
+                "brand_hex": f"0x{brand:02X}",
+                "mode": mode,
+                "k5_verified_02f9": True,
+            }
+            diag["recovered"] = True
+            diag["source"] = "ram_eeh_scratch"
+            return rec_info, chk, diag
+
+    # ── Stage 2: UDS 11 02 (KeyOffOnReset) post-init EEH buffer read ──
+    # After startup completes, SW 0032 overwrites the Copy 0 scratch buffer (0xFFFFD4D5) with Block 33.
+    # During the ~50..90 ms EEL_CMD_REFRESH / EEL_CMD_CLEANUP initialization phase after UDS 11 02,
+    # CAN diagnostics are active while Copy 0 still holds freshly loaded Block 34.
+    if not allow_reset or not diag["stage1_responded"]:
+        return None, None, diag
+
+    diag["stage2_tried"] = True
+    in_mem = _is_in_memory_bus(link)
+    reporter.info(
+        tr(
+            "Пассивный буфер EEH в RAM уже перезаписан Блоком 33 — выполняем штатный сброс UDS 11 02 "
+            "для чтения Block 34 в окне инициализации (с проверкой 22 02F9)…",
+            "Resting EEH RAM scratch buffer was overwritten by Block 33 — performing standard UDS 11 02 "
+            "KeyOffOnReset to read Block 34 during startup initialization (verified via 22 02F9)…",
+        )
+    )
+
+    # Ensure live UDS reference DIDs (F190 / 02ED / 02EE) are available for cross-checks
+    for ref_did, min_len in ((0xF190, 17), (0x02ED, 10), (0x02EE, 10)):
+        if len(raw_dids.get(ref_did, b"")) < min_len:
+            with contextlib.suppress(*TRANSPORT_ERRORS, UdsNegativeResponse, UnexpectedUdsResponse):
+                got_d = link.request_uds(bytes([0x22, (ref_did >> 8) & 0xFF, ref_did & 0xFF]), 0x62, timeout=1.2)[3:]
+                if len(got_d) >= min_len:
+                    raw_dids[ref_did] = got_d
+
+    vin_17 = raw_dids.get(0xF190, b"")[:17]
+    if len(vin_17) < 17 and len(str(passport.get("vin") or "")) == 17:
+        vin_17 = str(passport["vin"]).encode("ascii")
+    expected_vin_last: int | None = vin_17[16] if len(vin_17) == 17 else None
+    did_02ed = raw_dids.get(0x02ED, b"")
+    did_02ee = raw_dids.get(0x02EE, b"")
+
+    # Resting stale chunks (from Stage 1 Copy 0 or fresh read) + Block 33 reference chunks
+    stale_chunks: list[bytes | None] = [None, None, None]
+    if buf0_raw is not None and len(buf0_raw) >= 38:
+        stale_chunks = [buf0_raw[16:24], buf0_raw[23:31], buf0_raw[30:38]]
+    else:
+        for i, addr in enumerate(ELV_RAM_BOOT_CHUNK_ADDRS):
+            with contextlib.suppress(*TRANSPORT_ERRORS, ValueError):
+                stale_chunks[i] = link.dev_read_memory(addr, 8, timeout=0.25, retries=2)
+
+    b33_raw = _extract_block33_bytes(parsed)
+    b33_chunks: tuple[bytes | None, bytes | None, bytes | None] = (
+        (b33_raw[16:24], b33_raw[23:31], b33_raw[30:38]) if b33_raw is not None else (None, None, None)
+    )
+
+    captured: list[bytes | None] = [None, None, None]
+
+    def _validate_chunk(idx: int, data: bytes) -> bool:
+        if len(data) != 8:
+            return False
+        if data == b"\xff" * 8 or data == b"\x00" * 8:
+            return False
+        if stale_chunks[idx] is not None and data == stale_chunks[idx]:
+            return False
+        if b33_chunks[idx] is not None and data == b33_chunks[idx]:
+            return False
+        if idx == 0:
+            if expected_vin_last is not None and data[0] != expected_vin_last:
+                return False
+            return True
+        if idx == 1:
+            if captured[0] is not None and data[0] != captured[0][7]:
+                return False
+            return True
+        if idx == 2:
+            if captured[1] is not None and data[0] != captured[1][7]:
+                return False
+            if len(did_02ed) >= 4:
+                if data[3] != did_02ed[3] or data[5] != did_02ed[1] or data[6] != did_02ed[0]:
+                    return False
+            if len(did_02ee) >= 2:
+                if (data[4] & 0x80) != (did_02ee[1] & 0x80):
+                    return False
+            return True
+        return False
+
+    def _recv_mem_reply(timeout_s: float) -> bytes | None:
+        if in_mem:
+            for _ in range(32):
+                msg = link.bus.recv(timeout=0.0)
+                if msg is None:
+                    return None
+                raw = bytes(msg.data)
+                link.rx_frames += 1
+                link._write_trace("rx", msg.arbitration_id, msg.dlc, raw)
+                if msg.arbitration_id == ELV_DEV_MEM_RX_ID and len(raw) >= 8:
+                    return raw[:8]
+            return None
+        deadline = time.monotonic() + timeout_s
+        while True:
+            rem = deadline - time.monotonic()
+            if rem <= 0.0:
+                return None
+            msg = link.bus.recv(timeout=min(0.008, rem))
+            if msg is None:
+                continue
+            raw = bytes(msg.data)
+            link.rx_frames += 1
+            link._write_trace("rx", msg.arbitration_id, msg.dlc, raw)
+            if msg.arbitration_id == ELV_DEV_MEM_RX_ID and len(raw) >= 8:
+                return raw[:8]
+
+    max_resets = 5
+    resets_used = 0
+    no_progress_streak = 0
+
+    for reset_idx in range(1, max_resets + 1):
+        reporter.check_cancelled()
+        target_idx = next((i for i in range(3) if captured[i] is None), None)
+        if target_idx is None:
+            break
+
+        link._maybe_recycle_tx()
+        link.drain_rx(quick=True)
+
+        reset_ok = False
+        for attempt in range(2):
+            try:
+                link.request_uds(b"\x11\x02", 0x51, timeout=1.5)
+                reset_ok = True
+                break
+            except UdsNegativeResponse as exc:
+                diag["reset_nrc"] = f"0x{exc.nrc:02X}"
+                reporter.warning(
+                    tr(
+                        f"Сброс UDS 11 02 отклонён блоком ELV (NRC 0x{exc.nrc:02X}) — "
+                        "чтение Block 34 в окне инициализации пропущено (проверьте: двигатель заглушен, скорость = 0).",
+                        f"ELV rejected UDS 11 02 KeyOffOnReset (NRC 0x{exc.nrc:02X}) — "
+                        "post-reset Block 34 read skipped (check: engine stopped, vehicle speed = 0).",
+                    )
+                )
+                return None, None, diag
+            except (*TRANSPORT_ERRORS, UnexpectedUdsResponse) as exc:
+                diag["last_reset_error"] = str(exc)
+                if attempt == 0 and not in_mem:
+                    time.sleep(0.25)
+                    if not link.via_gateway:
+                        with contextlib.suppress(*TRANSPORT_ERRORS):
+                            link.send_elv_wake_burst(2)
+                    continue
+                break
+
+        if not reset_ok:
+            break
+
+        resets_used = reset_idx
+        diag["resets_tried"] = resets_used
+        reset_t0 = time.monotonic()
+        chunks_before = sum(1 for c in captured if c is not None)
+
+        # Wait 40 ms so the 10 ms ECU reset task completes before polling begins
+        if not in_mem:
+            time.sleep(0.040)
+        link.drain_rx(quick=True)
+
+        with link.no_link_recycle():
+            matched_first: bytes | None = None
+            recorded_first_hex: str | None = None
+            req_target = elv_build_dev_mem_read_frame(ELV_RAM_BOOT_CHUNK_ADDRS[target_idx], 8)
+
+            if in_mem:
+                for _ in range(16):
+                    link.send_raw_frame(ELV_DEV_MEM_TX_ID, req_target)
+                    got = _recv_mem_reply(0.0)
+                    if got is None:
+                        continue
+                    if recorded_first_hex is None:
+                        recorded_first_hex = got.hex().upper()
+                    if _validate_chunk(target_idx, got):
+                        matched_first = got
+                        break
+                    # In-memory bus already past boot window
+                    break
+            else:
+                poll_deadline = time.monotonic() + 2.5
+                while time.monotonic() < poll_deadline:
+                    try:
+                        link.send_raw_frame(ELV_DEV_MEM_TX_ID, req_target)
+                    except TRANSPORT_ERRORS:
+                        time.sleep(0.015)
+                        continue
+                    got = _recv_mem_reply(0.012)
+                    if got is None:
+                        continue
+                    if recorded_first_hex is None:
+                        recorded_first_hex = got.hex().upper()
+                    if _validate_chunk(target_idx, got):
+                        matched_first = got
+                        break
+                    # Ignore any late pre-reset reply within <120 ms; after that ECU already passed boot window
+                    if (time.monotonic() - reset_t0) >= 0.120:
+                        break
+
+            diag["first_replies"].append(
+                {
+                    "reset": reset_idx,
+                    "target": target_idx,
+                    "reply": recorded_first_hex,
+                    "matched": matched_first is not None,
+                }
+            )
+
+            if matched_first is not None:
+                captured[target_idx] = matched_first
+                diag["chunks_captured"] = sum(1 for c in captured if c is not None)
+                prev_values = {matched_first}
+
+                # Immediately read remaining chunks back-to-back in the same boot initialization window
+                for next_idx in range(target_idx + 1, 3):
+                    if captured[next_idx] is not None:
+                        continue
+                    req_next = elv_build_dev_mem_read_frame(ELV_RAM_BOOT_CHUNK_ADDRS[next_idx], 8)
+                    try:
+                        link.send_raw_frame(ELV_DEV_MEM_TX_ID, req_next)
+                    except TRANSPORT_ERRORS:
+                        break
+
+                    got_next: bytes | None = None
+                    if in_mem:
+                        for _ in range(4):
+                            cand = _recv_mem_reply(0.0)
+                            if cand is None:
+                                break
+                            if cand in prev_values and not _validate_chunk(next_idx, cand):
+                                continue
+                            got_next = cand
+                            break
+                    else:
+                        chain_deadline = time.monotonic() + 0.14
+                        while time.monotonic() < chain_deadline:
+                            cand = _recv_mem_reply(max(0.005, chain_deadline - time.monotonic()))
+                            if cand is None:
+                                break
+                            if cand in prev_values and not _validate_chunk(next_idx, cand):
+                                continue
+                            got_next = cand
+                            break
+
+                    if got_next is not None and _validate_chunk(next_idx, got_next):
+                        captured[next_idx] = got_next
+                        prev_values.add(got_next)
+                        diag["chunks_captured"] = sum(1 for c in captured if c is not None)
+                    else:
+                        break
+
+        if not in_mem:
+            time.sleep(0.18)
+        link.drain_rx(quick=True)
+
+        chunks_after = sum(1 for c in captured if c is not None)
+        if chunks_after > chunks_before:
+            no_progress_streak = 0
+        else:
+            no_progress_streak += 1
+
+        if all(c is not None for c in captured):
+            c_a, c_b, c_c = captured[0], captured[1], captured[2]
+            assert c_a is not None and c_b is not None and c_c is not None
+            k5 = c_a[1:8] + c_b[1:8] + c_c[1:3]
+            pc = c_c[3]
+            cfg = c_c[4]
+            brand = c_c[5]
+            mode = c_c[6]
+            if not in_mem and not link.via_gateway:
+                with contextlib.suppress(*TRANSPORT_ERRORS):
+                    link.send_elv_wake_burst(1)
+            chk = _verify_live_02f9(link, k5, passport, raw_dids)
+            if chk.get("verified") is True and chk.get("match") is True:
+                vin_str = _clean_ascii(vin_17) if vin_17 else str(passport.get("vin") or "")
+                rec_info = {
+                    "source": "ram_boot_window_1102",
+                    "addr_hex": f"0x{ELV_RAM_BLOCK34_ADDRS[0]:08X}",
+                    "vin": vin_str,
+                    "slot_a_hex": k5.hex().upper(),
+                    "power_class": pc,
+                    "power_class_hex": f"0x{pc:02X}",
+                    "config": cfg,
+                    "config_hex": f"0x{cfg:02X}",
+                    "brand": brand,
+                    "brand_hex": f"0x{brand:02X}",
+                    "mode": mode,
+                    "resets_used": resets_used,
+                    "k5_verified_02f9": True,
+                }
+                diag["recovered"] = True
+                diag["source"] = "ram_boot_window_1102"
+                return rec_info, chk, diag
+
+            diag["verify_02f9_mismatch"] = True
+            captured = [None, None, None]
+            diag["chunks_captured"] = 0
+            no_progress_streak += 1
+
+        if no_progress_streak >= 3:
+            break
+
+    return None, None, diag
+
+
+def _dflash_integrity_error(parsed: dict[str, Any], *, action_ru: str, action_en: str) -> RuntimeError:
+    """Build a fail-closed DFLASH CRC error with a bilingual `seed10` hint if encrypted blocks failed."""
+    msg = tr(
+        f"Ошибка целостности считанного Data Flash ({parsed['crc_valid_count']}/{parsed['crc_total_count']} CRC) — {action_ru}",
+        f"DFLASH integrity check failed ({parsed['crc_valid_count']}/{parsed['crc_total_count']} CRCs) — {action_en}",
+    )
+    if not parsed.get("encrypted_crc_ok", True):
+        sep = "" if msg.endswith(".") else "."
+        msg += tr(
+            f"{sep} AES-блоки не расшифрованы из-за нестандартного seed10 — укажите известный ключ K_5 из приборной панели (или --current-k5).",
+            f"{sep} AES-encrypted blocks could not be decrypted due to a custom seed10 — supply the known cluster K_5 (or --current-k5).",
+        )
+    return RuntimeError(msg)
+
+
 # ────────────────────────────── Public High-Level Workflows ──────────────────────────────
 
 
@@ -782,6 +1774,10 @@ def can_elv_read_dflash(
     port: str,
     *,
     out_dir: Path | str | None = None,
+    seed10: bytes | str | None = None,
+    pflash_path: Path | str | None = None,
+    cluster_idac: bytes | str | None = None,
+    allow_ram_reset_recovery: bool = True,
     interface: str = "slcan",
     via_gateway: bool = False,
     gateway_bridge: bool = False,
@@ -793,6 +1789,17 @@ def can_elv_read_dflash(
     reporter: OperationReporter = NULL_REPORTER,
 ) -> dict[str, Any]:
     """Read full 32 KiB Data Flash (`0xFCFF8000..0xFCFFFFFF`) over CAN, verify 47/47 CRCs and live `22 02F9` MAC."""
+    eff_seed10: bytes | None = None
+    if pflash_path is not None:
+        eff_seed10 = elv_extract_seed10_from_pflash(Path(pflash_path).read_bytes())
+    elif seed10 is not None:
+        eff_seed10 = _norm_hex_bytes(seed10, 10, "seed10")
+    eff_cluster_idac: bytes | None = (
+        _norm_hex_bytes(cluster_idac, 2, "cluster_idac")
+        if cluster_idac is not None and str(cluster_idac).strip()
+        else None
+    )
+
     t0 = time.monotonic()
     with _managed_elv_session(
         port,
@@ -813,25 +1820,157 @@ def can_elv_read_dflash(
 
         reporter.step(2, 3, tr("Чтение Data Flash ELV (32 КБ по CAN)", "Reading ELV Data Flash (32 KB over CAN)"))
         dflash_bytes = link.read_dflash_32k(reporter=reporter, passport=passport)
-        parsed = elv_parse_dflash(dflash_bytes)
+        parsed = elv_parse_dflash(dflash_bytes, seed10=eff_seed10)
+        if parsed.get("seed10_detected"):
+            seed10_hex = str(parsed.get("seed10_hex") or "")
+            if eff_seed10 is not None:
+                reporter.info(
+                    tr(
+                        f"Применён ключ seed10 ({seed10_hex}) — расшифровка и CRC проверены ({parsed['crc_valid_count']}/{parsed['crc_total_count']})",
+                        f"Applied PFLASH/explicit seed10 ({seed10_hex}) — decryption and CRCs verified ({parsed['crc_valid_count']}/{parsed['crc_total_count']})",
+                    )
+                )
+            else:
+                reporter.info(
+                    tr(
+                        f"Автоматически определён нестандартный seed10 ({seed10_hex}) — расшифровка и CRC проверены ({parsed['crc_valid_count']}/{parsed['crc_total_count']})",
+                        f"Non-default uniform seed10 ({seed10_hex}) auto-detected and verified ({parsed['crc_valid_count']}/{parsed['crc_total_count']} CRCs)",
+                    )
+                )
 
         reporter.step(3, 3, tr("Проверка CRC-32 (47/47) и криптоподписи 02F9", "Verifying CRC-32 (47/47) and live 02F9 MAC"))
         check_02f9: dict[str, Any] = {"verified": False, "match": False}
-        slot_a_hex = parsed["block34"]["slot_a_hex"]
-        if verify_02f9 and len(slot_a_hex) == 32:
-            check_02f9 = _verify_live_02f9(link, bytes.fromhex(slot_a_hex), passport, raw_dids)
-            if check_02f9.get("match"):
-                reporter.info(
-                    tr(
-                        f"Криптоподпись 22 02F9 подтверждена ({check_02f9['actual_mac_hex']}) — ключ Slot A / K_5 верен",
-                        f"Live 22 02F9 MAC verified ({check_02f9['actual_mac_hex']}) — Slot A / K_5 key confirmed",
+        b34 = parsed["block34"]
+        slot_a_hex = str(b34.get("slot_a_hex") or "")
+        b34_ok = bool(b34.get("crc_ok", len(slot_a_hex) == 32))
+        if b34_ok:
+            if verify_02f9 and len(slot_a_hex) == 32:
+                check_02f9 = _verify_live_02f9(link, bytes.fromhex(slot_a_hex), passport, raw_dids)
+                if check_02f9.get("match"):
+                    reporter.info(
+                        tr(
+                            f"Криптоподпись 22 02F9 подтверждена ({check_02f9['actual_mac_hex']}) — ключ Slot A / K_5 верен",
+                            f"Live 22 02F9 MAC verified ({check_02f9['actual_mac_hex']}) — Slot A / K_5 key confirmed",
+                        )
                     )
+                elif check_02f9.get("verified"):
+                    reporter.warning(
+                        tr(
+                            f"Несовпадение 22 02F9 MAC: ожидалось {check_02f9['expected_mac_hex']}, получено {check_02f9['actual_mac_hex']}",
+                            f"22 02F9 MAC mismatch: expected {check_02f9['expected_mac_hex']}, got {check_02f9['actual_mac_hex']}",
+                        )
+                    )
+        else:
+            ram_rec: dict[str, Any] | None = None
+            chk: dict[str, Any] | None = None
+            ram_diag: dict[str, Any] | None = None
+            if verify_02f9:
+                ram_rec, chk, ram_diag = _try_recover_block34_from_ram(
+                    link,
+                    passport,
+                    raw_dids,
+                    parsed=parsed,
+                    reporter=reporter,
+                    allow_reset=allow_ram_reset_recovery,
                 )
-            elif check_02f9.get("verified"):
+                parsed["ram_recovery_diag"] = ram_diag
+            if ram_rec is not None and chk is not None:
+                _apply_ram_recovery_to_parsed(parsed, ram_rec)
+                check_02f9 = dict(chk)
+                check_02f9["ram_recovered"] = True
                 reporter.warning(
                     tr(
-                        f"Несовпадение 22 02F9 MAC: ожидалось {check_02f9['expected_mac_hex']}, получено {check_02f9['actual_mac_hex']}",
-                        f"22 02F9 MAC mismatch: expected {check_02f9['expected_mac_hex']}, got {check_02f9['actual_mac_hex']}",
+                        f"Зашифрованные блоки Data Flash не прошли CRC-32 ({parsed['crc_valid_count']}/{parsed['crc_total_count']} CRC) "
+                        "из-за нестандартного ключа seed10 в PFLASH.",
+                        f"Encrypted Data Flash blocks failed CRC-32 ({parsed['crc_valid_count']}/{parsed['crc_total_count']} CRCs) "
+                        "due to a custom PFLASH seed10 key.",
+                    )
+                )
+                if ram_rec.get("source") == "ram_boot_window_1102":
+                    n_rst = int(ram_rec.get("resets_used") or 1)
+                    reporter.info(
+                        tr(
+                            f"Ключ K_5 (Block 34) считан из RAM в окне инициализации после UDS 11 02 "
+                            f"(сбросов: {n_rst}, адрес {ram_rec['addr_hex']}) и подтверждён криптоподписью 22 02F9 ({check_02f9['actual_mac_hex']}).",
+                            f"K_5 (Block 34) recovered from RAM during post-UDS 11 02 startup window "
+                            f"(resets: {n_rst}, {ram_rec['addr_hex']}) and confirmed via 22 02F9 MAC ({check_02f9['actual_mac_hex']}).",
+                        )
+                    )
+                else:
+                    reporter.info(
+                        tr(
+                            f"Ключ K_5 (Block 34) восстановлен из рабочего буфера EEH в RAM ({ram_rec['addr_hex']}) "
+                            f"и подтверждён криптоподписью 22 02F9 ({check_02f9['actual_mac_hex']}).",
+                            f"K_5 (Block 34) recovered from live EEH RAM buffer ({ram_rec['addr_hex']}) "
+                            f"and confirmed via 22 02F9 MAC ({check_02f9['actual_mac_hex']}).",
+                        )
+                    )
+                mode_wfs5 = status.get("mode") if status.get("mode") is not None else ram_rec.get("mode")
+                pc_wfs5 = status.get("power_class") if status.get("power_class") is not None else ram_rec.get("power_class")
+                if (
+                    not parsed["block04"].get("crc_ok")
+                    and not link.via_gateway
+                    and mode_wfs5 == 2
+                    and pc_wfs5 is not None
+                ):
+                    bolt_st = parsed["block31"].get("bolt_state")
+                    if status.get("idac_locked") is True and eff_cluster_idac is not None:
+                        idp_rec = _recover_idp_via_wfs5_casc(
+                            link,
+                            k5=bytes.fromhex(ram_rec["slot_a_hex"]),
+                            power_class=int(pc_wfs5),
+                            mode=2,
+                            bolt_state=bolt_st,
+                            idac_locked=True,
+                            cluster_idac=eff_cluster_idac,
+                            allow_reset_idac=False,
+                            lock_cluster_idac=False,
+                            reporter=reporter,
+                        )
+                        if idp_rec.get("ok") and idp_rec.get("idp_hex"):
+                            _apply_wfs5_idp_recovery_to_parsed(parsed, idp_rec)
+                            reporter.info(
+                                tr(
+                                    f"IDp (MAC ELV) = {idp_rec['idp_hex']} и IDac = {idp_rec['idac_hex']} считаны read-only "
+                                    "по WFS5 0x01B/0x01A (подтверждено двумя независимыми челленджами).",
+                                    f"IDp (ELV MAC) = {idp_rec['idp_hex']} and IDac = {idp_rec['idac_hex']} recovered read-only "
+                                    "via WFS5 0x01B/0x01A (confirmed across two independent challenges).",
+                                )
+                            )
+                        else:
+                            parsed["wfs5_idp_recovery_diag"] = idp_rec
+                            if idp_rec.get("message"):
+                                reporter.info(str(idp_rec["message"]))
+                    elif status.get("idac_locked") is True and eff_cluster_idac is None:
+                        reporter.info(
+                            tr(
+                                "Для read-only чтения IDp (MAC ELV) откройте дамп приборной панели 17 FPK_E (или передайте --cluster-idac), "
+                                "либо воспользуйтесь кнопкой «Считать IDp…».",
+                                "To read IDp (ELV MAC) read-only, open a 17 FPK_E cluster dump (or pass --cluster-idac), "
+                                "or use the 'Read IDp…' action.",
+                            )
+                        )
+                    elif status.get("idac_locked") is False:
+                        reporter.info(
+                            tr(
+                                "Привязка IDac сброшена (0x00) — используйте «Считать IDp…» (или elv read-idp) для чтения IDp "
+                                "с автоматическим возвратом IDac в автообучение (0x00).",
+                                "Cluster IDac is unlearned (0x00) — use 'Read IDp…' (or elv read-idp) to recover IDp "
+                                "and automatically restore IDac back to auto-learn (0x00).",
+                            )
+                        )
+            else:
+                check_02f9 = {"verified": False, "match": False, "skipped_reason": "block34_crc_failed"}
+                reporter.warning(
+                    tr(
+                        f"Чтение 32 КБ Data Flash выполнено ({parsed['crc_valid_count']}/{parsed['crc_total_count']} CRC): "
+                        "незашифрованные блоки целостны, но AES-блоки (2, 4, 5, 34) не расшифрованы — в PFLASH "
+                        "0x0003FC00..0x0003FFFF этого ELV используется нестандартный неоднородный seed10 "
+                        "(ключи K_5, IDp, IDac и счётчики блока 2 скрыты, проверка 22 02F9 пропущена).",
+                        f"32 KB Data Flash read succeeded ({parsed['crc_valid_count']}/{parsed['crc_total_count']} CRCs): "
+                        "unencrypted blocks are valid, while AES-encrypted blocks (2, 4, 5, 34) could not be decrypted "
+                        "because PFLASH 0x0003FC00..0x0003FFFF on this ELV uses a custom non-uniform seed10 "
+                        "(K_5, IDp, IDac, and Block 2 counters are withheld and 22 02F9 verification was skipped).",
                     )
                 )
 
@@ -844,7 +1983,7 @@ def can_elv_read_dflash(
         bin_path.write_bytes(dflash_bytes)
         saved_files["dflash"] = str(bin_path)
 
-        rep_obj = {
+        rep_obj: dict[str, Any] = {
             "timestamp_utc": datetime.now(timezone.utc).isoformat(),
             "elapsed_sec": elapsed,
             "via_gateway": via_gateway,
@@ -863,6 +2002,11 @@ def can_elv_read_dflash(
             "crc_total_count": parsed["crc_total_count"],
             "all_crc_ok": parsed["all_crc_ok"],
             "triple_copy_ok": parsed["triple_copy_ok"],
+            "seed10_hex": parsed.get("seed10_hex"),
+            "seed10_detected": bool(parsed.get("seed10_detected", False)),
+            "encrypted_crc_valid_count": parsed.get("encrypted_crc_valid_count"),
+            "encrypted_crc_total_count": parsed.get("encrypted_crc_total_count"),
+            "encrypted_crc_ok": parsed.get("encrypted_crc_ok"),
             "identity": parsed["identity"],
             "block34": parsed["block34"],
             "block04": parsed["block04"],
@@ -872,6 +2016,14 @@ def can_elv_read_dflash(
             "verify_02f9": check_02f9,
             "dtcs": dtcs if dtcs is not None else [],
         }
+        if parsed.get("ram_recovery"):
+            rep_obj["ram_recovery"] = parsed["ram_recovery"]
+        if parsed.get("ram_recovery_diag"):
+            rep_obj["ram_recovery_diag"] = parsed["ram_recovery_diag"]
+        if parsed.get("wfs5_idp_recovery"):
+            rep_obj["wfs5_idp_recovery"] = parsed["wfs5_idp_recovery"]
+        if parsed.get("wfs5_idp_recovery_diag"):
+            rep_obj["wfs5_idp_recovery_diag"] = parsed["wfs5_idp_recovery_diag"]
         rep_path = target_dir / "elv_report.json"
         rep_path.write_text(json.dumps(rep_obj, indent=2, ensure_ascii=False), encoding="utf-8")
         saved_files["report"] = str(rep_path)
@@ -895,6 +2047,140 @@ def can_elv_read_dflash(
     }
 
 
+def can_elv_read_idp(
+    port: str,
+    *,
+    current_k5: bytes | str | None = None,
+    power_class: int | None = None,
+    cluster_idac: bytes | str | None = None,
+    allow_reset_idac: bool = False,
+    lock_cluster_idac: bool = False,
+    seed10: bytes | str | None = None,
+    interface: str = "slcan",
+    via_gateway: bool = False,
+    gateway_bridge: bool = False,
+    gateway_channel: int = 0,
+    log_path: Path | None = None,
+    bus: Any | None = None,
+    reporter: OperationReporter = NULL_REPORTER,
+) -> dict[str, Any]:
+    """Read ELV's 2-byte partner MAC `IDp` over Komfort CAN via WFS5 `0x01B` `'casc'` -> `0x01A` Type 3.
+
+    Supports:
+      - Strictly read-only probe when `idac_state == 0xAA` and `cluster_idac` is supplied.
+      - Unlearned (`0x00`) or explicitly approved `allow_reset_idac=True` (`2E 02E1` reset -> 2-step probe -> restore `0x00`).
+    """
+    if current_k5 is not None:
+        _norm_key_16b(current_k5, "current_k5")
+    if power_class is not None:
+        _validate_u8(power_class, "power_class")
+    cand_idac_b: bytes | None = (
+        _norm_hex_bytes(cluster_idac, 2, "cluster_idac")
+        if cluster_idac is not None and str(cluster_idac).strip()
+        else None
+    )
+
+    with _managed_elv_session(
+        port,
+        interface=interface,
+        log_path=log_path,
+        bus=bus,
+        via_gateway=via_gateway,
+        gateway_bridge=gateway_bridge,
+        gateway_channel=gateway_channel,
+        needs_raw_komfort=True,
+        bridge_error_msg=tr(
+            "Чтение IDp (MAC ELV) по WFS5 0x01B/0x01A через шлюз требует RAM-мост Continental 3Q0 907 530 "
+            "или прямое подключение к шине Komfort CAN.",
+            "Reading IDp (ELV MAC) via WFS5 0x01B/0x01A behind a gateway requires a Continental 3Q0 907 530 "
+            "RAM bridge or direct Komfort CAN connection.",
+        ),
+        reporter=reporter,
+    ) as (link, used_bridge):
+        reporter.step(1, 2, tr("Чтение статуса и проверка ключа K_5 (22 02F9)", "Reading status & verifying K_5 (22 02F9)"))
+        passport, status, raw_dids, _ = _read_elv_passport_and_status(link, read_dtcs=False)
+        prof = elv_detect_profile(passport)
+        if prof["warning"]:
+            reporter.warning(prof["warning"])
+
+        bolt_state: int | None = None
+        cur_k5: bytes
+        if current_k5 is not None:
+            cur_k5 = _norm_key_16b(current_k5, "current_k5")
+            pre_check = _verify_live_02f9(link, cur_k5, passport, raw_dids)
+            if not (pre_check.get("verified") is True and pre_check.get("match") is True):
+                raise RuntimeError(
+                    tr(
+                        "Текущий ключ K_5 не прошёл проверку 22 02F9 — чтение IDp отменено.",
+                        "Current K_5 failed live 22 02F9 verification — IDp read aborted.",
+                    )
+                )
+        else:
+            cur_k5, pre_parsed, _ = _backup_and_resolve_current_k5(
+                link,
+                current_k5=None,
+                backup_dir=None,
+                passport=passport,
+                status=status,
+                raw_dids=raw_dids,
+                reporter=reporter,
+                seed10=seed10,
+            )
+            if pre_parsed is not None:
+                bolt_state = pre_parsed["block31"].get("bolt_state")
+                if pre_parsed["block04"].get("crc_ok") and pre_parsed["block04"].get("idp_hex"):
+                    return {
+                        "ok": True,
+                        "verified": True,
+                        "source": "dflash_block04",
+                        "idp_hex": pre_parsed["block04"]["idp_hex"],
+                        "idac_hex": pre_parsed["block04"].get("idac_hex", ""),
+                        "idac_state": pre_parsed["block04"].get("idac_state"),
+                        "mutated": False,
+                        "reset_idac_before": False,
+                        "idac_restored_unlearned": False,
+                        "used_bridge": used_bridge,
+                        "passport": passport,
+                        "status": status,
+                    }
+
+        pc_val = power_class if power_class is not None else status.get("power_class")
+        if pc_val is None:
+            raise RuntimeError(
+                tr("Не удалось определить PowerClass (DID 0x02ED) для обмена WFS5.", "Could not determine PowerClass (DID 0x02ED) for WFS5 handshake.")
+            )
+
+        reporter.step(2, 2, tr("Чтение IDp (MAC ELV) по WFS5 0x01B → 0x01A", "Reading IDp (ELV MAC) via WFS5 0x01B → 0x01A"))
+        rec = _recover_idp_via_wfs5_casc(
+            link,
+            k5=cur_k5,
+            power_class=int(pc_val),
+            mode=status.get("mode"),
+            bolt_state=bolt_state,
+            idac_locked=status.get("idac_locked"),
+            cluster_idac=cand_idac_b,
+            allow_reset_idac=allow_reset_idac,
+            lock_cluster_idac=lock_cluster_idac,
+            reporter=reporter,
+        )
+        if not rec.get("ok"):
+            raise RuntimeError(str(rec.get("message") or tr("Не удалось считать IDp по WFS5.", "Failed to read IDp via WFS5.")))
+
+        post_passport, post_status, _, _ = _read_elv_passport_and_status(link, read_dtcs=False)
+        reporter.info(
+            tr(
+                f"IDp (MAC ELV) = {rec['idp_hex']} подтверждён по двум независимым челленджам WFS5 0x01B/0x01A.",
+                f"IDp (ELV MAC) = {rec['idp_hex']} confirmed across two independent WFS5 0x01B/0x01A challenges.",
+            )
+        )
+
+    rec["used_bridge"] = used_bridge
+    rec["passport"] = post_passport
+    rec["status"] = post_status
+    rec["profile"] = prof
+    return rec
+
+
 def _backup_and_resolve_current_k5(
     link: ElvCanLink,
     *,
@@ -904,8 +2190,9 @@ def _backup_and_resolve_current_k5(
     status: dict[str, Any],
     raw_dids: dict[int, bytes],
     reporter: OperationReporter,
+    seed10: bytes | str | None = None,
 ) -> tuple[bytes, dict[str, Any] | None, dict[str, str]]:
-    """Resolve current `K_5` (reading DFLASH if omitted) and optionally write a pre-write backup."""
+    """Resolve current `K_5` (reading DFLASH + optional SW 0032 RAM recovery if omitted) and save a pre-write backup."""
     saved_files: dict[str, str] = {}
     parsed: dict[str, Any] | None = None
     dflash_bytes: bytes | None = None
@@ -926,14 +2213,50 @@ def _backup_and_resolve_current_k5(
             )
             dflash_bytes = None
         if dflash_bytes is not None:
-            parsed = elv_parse_dflash(dflash_bytes)
+            parsed = elv_parse_dflash(dflash_bytes, seed10=seed10)
             if not parsed["all_crc_ok"]:
-                raise RuntimeError(
-                    tr(
-                        f"Ошибка целостности считанного Data Flash ({parsed['crc_valid_count']}/{parsed['crc_total_count']} CRC) — запись отменена",
-                        f"DFLASH integrity check failed ({parsed['crc_valid_count']}/{parsed['crc_total_count']} CRCs) — write aborted",
+                if _only_encrypted_eeh_failed(parsed):
+                    if current_k5 is not None:
+                        reporter.warning(
+                            tr(
+                                f"Резервная копия Data Flash считана ({parsed['crc_valid_count']}/{parsed['crc_total_count']} CRC): "
+                                "незашифрованные блоки целостны, AES-блоки используют нестандартный seed10 — "
+                                "продолжаем с явно указанным ключом K_5 (подтверждается через 22 02F9).",
+                                f"Data Flash backup read ({parsed['crc_valid_count']}/{parsed['crc_total_count']} CRCs): "
+                                "unencrypted blocks are valid while AES blocks use a custom seed10 — "
+                                "continuing with explicitly supplied K_5 (verified live via 22 02F9).",
+                            )
+                        )
+                    else:
+                        ram_rec, _chk, ram_diag = _try_recover_block34_from_ram(
+                            link,
+                            passport,
+                            raw_dids,
+                            parsed=parsed,
+                            reporter=reporter,
+                            allow_reset=True,
+                        )
+                        parsed["ram_recovery_diag"] = ram_diag
+                        if ram_rec is not None:
+                            _apply_ram_recovery_to_parsed(parsed, ram_rec)
+                            reporter.info(
+                                tr(
+                                    f"Текущий ключ K_5 восстановлен из RAM ({ram_rec['source']}) и подтверждён через 22 02F9.",
+                                    f"Current K_5 recovered from ECU RAM ({ram_rec['source']}) and verified via 22 02F9.",
+                                )
+                            )
+                        else:
+                            raise _dflash_integrity_error(
+                                parsed,
+                                action_ru="запись отменена",
+                                action_en="write aborted",
+                            )
+                else:
+                    raise _dflash_integrity_error(
+                        parsed,
+                        action_ru="запись отменена",
+                        action_en="write aborted",
                     )
-                )
 
     if dflash_bytes is not None and parsed is not None and backup_dir is not None:
         bdir = Path(backup_dir)
@@ -941,21 +2264,25 @@ def _backup_and_resolve_current_k5(
         bin_p = bdir / "elv_dflash_32k_backup.bin"
         bin_p.write_bytes(dflash_bytes)
         rep_p = bdir / "elv_backup_report.json"
+        bkp_payload: dict[str, Any] = {
+            "timestamp_utc": datetime.now(timezone.utc).isoformat(),
+            "dflash_sha256": parsed["sha256"],
+            "crc_valid_count": parsed["crc_valid_count"],
+            "crc_total_count": parsed["crc_total_count"],
+            "all_crc_ok": parsed["all_crc_ok"],
+            "passport": passport,
+            "status": status,
+            "block34": parsed["block34"],
+            "block04": parsed["block04"],
+            "block02": parsed["block02"],
+            "block31": parsed["block31"],
+        }
+        if parsed.get("ram_recovery"):
+            bkp_payload["ram_recovery"] = parsed["ram_recovery"]
+        if parsed.get("ram_recovery_diag"):
+            bkp_payload["ram_recovery_diag"] = parsed["ram_recovery_diag"]
         rep_p.write_text(
-            json.dumps(
-                {
-                    "timestamp_utc": datetime.now(timezone.utc).isoformat(),
-                    "dflash_sha256": parsed["sha256"],
-                    "passport": passport,
-                    "status": status,
-                    "block34": parsed["block34"],
-                    "block04": parsed["block04"],
-                    "block02": parsed["block02"],
-                    "block31": parsed["block31"],
-                },
-                indent=2,
-                ensure_ascii=False,
-            ),
+            json.dumps(bkp_payload, indent=2, ensure_ascii=False),
             encoding="utf-8",
         )
         saved_files["backup_dflash"] = str(bin_p)
@@ -1003,6 +2330,7 @@ def can_elv_adapt(
     new_k5: bytes | str,
     new_power_class: int,
     current_k5: bytes | str | None = None,
+    seed10: bytes | str | None = None,
     cfg_byte: int = 0x80,
     brand_byte: int = 0x01,
     backup_dir: Path | str | None = None,
@@ -1075,11 +2403,12 @@ def can_elv_adapt(
             status=status,
             raw_dids=raw_dids,
             reporter=reporter,
+            seed10=seed10,
         )
 
         reporter.step(2, 4, tr("Отправка условия ДВС заглушен (0x3DC Gateway_71)", "Sending engine-stopped precondition (0x3DC Gateway_71)"))
         if not link.via_gateway:
-            link.send_engine_stopped_burst()
+            link.send_02e2_preconditions()
 
         reporter.step(3, 4, tr("Запись адаптации WFS5 (UDS 2E 02E2, 52 Б)", "Writing WFS5 adaptation (UDS 2E 02E2, 52 B)"))
         payload_52 = elv_build_02e2_adapt_payload(
@@ -1090,13 +2419,46 @@ def can_elv_adapt(
             cfg_byte=cfg_u8,
             brand_byte=brand_u8,
         )
-        link.request_uds(b"\x2e\x02\xe2" + payload_52, 0x6E, timeout=5.0)
+        with link.keep_engine_stopped_alive(send_initial_burst=False):
+            link.request_uds(b"\x2e\x02\xe2" + payload_52, 0x6E, timeout=5.0)
         if not _is_in_memory_bus(link):
             time.sleep(0.15)
 
         reporter.step(4, 4, tr("Проверка результата адаптации и криптоподписи 02F9", "Verifying post-adaptation state & 02F9 MAC"))
         post_passport, post_status, post_raw, _ = _read_elv_passport_and_status(link, read_dtcs=False)
         post_02f9 = _verify_live_02f9(link, target_k5, post_passport, post_raw)
+
+        idp_hex = pre_parsed["block04"]["idp_hex"] if pre_parsed else ""
+        idp_source = "dflash_block04" if idp_hex else ""
+        bolt_st = pre_parsed["block31"].get("bolt_state") if pre_parsed else None
+        if (
+            not idp_hex
+            and post_status.get("mode") == 0x02
+            and post_02f9.get("match") is True
+            and not link.via_gateway
+            and bolt_st != 0xC3
+        ):
+            idp_rec = _recover_idp_via_wfs5_casc(
+                link,
+                k5=target_k5,
+                power_class=pc_u8,
+                mode=2,
+                bolt_state=bolt_st,
+                idac_locked=False,
+                allow_reset_idac=False,
+                lock_cluster_idac=False,
+                reporter=reporter,
+            )
+            if idp_rec.get("ok") and idp_rec.get("idp_hex"):
+                idp_hex = str(idp_rec["idp_hex"]).upper()
+                idp_source = str(idp_rec.get("source") or "wfs5_01b_casc_learn_restore")
+                reporter.info(
+                    tr(
+                        f"IDp (MAC ELV) = {idp_hex} автоматически считан по WFS5 0x01B/0x01A (IDac возвращён в автообучение 0x00).",
+                        f"IDp (ELV MAC) = {idp_hex} auto-recovered via WFS5 0x01B/0x01A (IDac restored to auto-learn 0x00).",
+                    )
+                )
+                post_passport, post_status, post_raw, _ = _read_elv_passport_and_status(link, read_dtcs=False)
 
     return {
         "ok": bool(
@@ -1114,7 +2476,8 @@ def can_elv_adapt(
         "new_vin": norm_vin,
         "new_k5_hex": target_k5.hex().upper(),
         "new_power_class": pc_u8,
-        "idp_hex": pre_parsed["block04"]["idp_hex"] if pre_parsed else "",
+        "idp_hex": idp_hex,
+        "idp_source": idp_source,
         "post_passport": post_passport,
         "post_status": post_status,
         "verify_02f9": post_02f9,
@@ -1128,6 +2491,7 @@ def can_elv_adapt_from_cluster(
     *,
     fpke_cflash: bytes | None = None,
     current_k5: bytes | str | None = None,
+    seed10: bytes | str | None = None,
     cfg_byte: int = 0x80,
     brand_byte: int = 0x01,
     backup_dir: Path | str | None = None,
@@ -1163,6 +2527,7 @@ def can_elv_adapt_from_cluster(
         new_k5=mat["slot_a_hex"],
         new_power_class=int(mat["power_class"]),
         current_k5=current_k5,
+        seed10=seed10,
         cfg_byte=cfg_byte,
         brand_byte=brand_byte,
         backup_dir=backup_dir,
@@ -1183,6 +2548,7 @@ def can_elv_virginize(
     *,
     current_k5: bytes | str | None = None,
     virgin_k5: bytes | str | None = None,
+    seed10: bytes | str | None = None,
     backup_dir: Path | str | None = None,
     interface: str = "slcan",
     via_gateway: bool = False,
@@ -1250,16 +2616,18 @@ def can_elv_virginize(
             status=status,
             raw_dids=raw_dids,
             reporter=reporter,
+            seed10=seed10,
         )
         vk5 = _norm_key_16b(virgin_k5, "virgin_k5") if virgin_k5 is not None else cur_k5
 
         reporter.step(2, 4, tr("Отправка условия ДВС заглушен (0x3DC Gateway_71)", "Sending engine-stopped precondition (0x3DC Gateway_71)"))
         if not link.via_gateway:
-            link.send_engine_stopped_burst()
+            link.send_02e2_preconditions()
 
         reporter.step(3, 4, tr("Сброс ELV в Virgin Mode 1 (UDS 2E 02E2)", "Resetting ELV to Virgin Mode 1 (UDS 2E 02E2)"))
         payload_52 = elv_build_02e2_virgin_payload(cur_k5, virgin_k5=vk5)
-        link.request_uds(b"\x2e\x02\xe2" + payload_52, 0x6E, timeout=5.0)
+        with link.keep_engine_stopped_alive(send_initial_burst=False):
+            link.request_uds(b"\x2e\x02\xe2" + payload_52, 0x6E, timeout=5.0)
         if not _is_in_memory_bus(link):
             time.sleep(0.15)
 
@@ -1287,6 +2655,7 @@ def can_elv_reset_idac(
     port: str,
     *,
     current_k5: bytes | str | None = None,
+    seed10: bytes | str | None = None,
     backup_dir: Path | str | None = None,
     interface: str = "slcan",
     via_gateway: bool = False,
@@ -1348,6 +2717,7 @@ def can_elv_reset_idac(
             status=status,
             raw_dids=raw_dids,
             reporter=reporter,
+            seed10=seed10,
         )
 
         reporter.step(2, 3, tr("Запрос челленджа 22 02E0 и сброс IDac (2E 02E1)", "Requesting 22 02E0 challenge & sending 2E 02E1 reset IDac"))
@@ -1361,6 +2731,39 @@ def can_elv_reset_idac(
         reporter.step(3, 3, tr("Проверка статуса IDac (DID 0x02EE)", "Verifying cleared IDac status (DID 0x02EE)"))
         post_passport, post_status, _post_raw, _ = _read_elv_passport_and_status(link, read_dtcs=False)
 
+        idp_hex = _pre_parsed["block04"]["idp_hex"] if _pre_parsed else ""
+        idp_source = "dflash_block04" if idp_hex else ""
+        bolt_st = _pre_parsed["block31"].get("bolt_state") if _pre_parsed else None
+        pc_cur = post_status.get("power_class") if post_status.get("power_class") is not None else status.get("power_class")
+        if (
+            not idp_hex
+            and not bool(post_status.get("idac_locked", True))
+            and pc_cur is not None
+            and not link.via_gateway
+            and bolt_st != 0xC3
+        ):
+            idp_rec = _recover_idp_via_wfs5_casc(
+                link,
+                k5=cur_k5,
+                power_class=int(pc_cur),
+                mode=2,
+                bolt_state=bolt_st,
+                idac_locked=False,
+                allow_reset_idac=False,
+                lock_cluster_idac=False,
+                reporter=reporter,
+            )
+            if idp_rec.get("ok") and idp_rec.get("idp_hex"):
+                idp_hex = str(idp_rec["idp_hex"]).upper()
+                idp_source = str(idp_rec.get("source") or "wfs5_01b_casc_learn_restore")
+                reporter.info(
+                    tr(
+                        f"IDp (MAC ELV) = {idp_hex} автоматически считан по WFS5 0x01B/0x01A (IDac возвращён в автообучение 0x00).",
+                        f"IDp (ELV MAC) = {idp_hex} auto-recovered via WFS5 0x01B/0x01A (IDac restored to auto-learn 0x00).",
+                    )
+                )
+                post_passport, post_status, _post_raw, _ = _read_elv_passport_and_status(link, read_dtcs=False)
+
     return {
         "ok": not bool(post_status.get("idac_locked", True)),
         "operation": "reset_idac",
@@ -1370,6 +2773,8 @@ def can_elv_reset_idac(
         "support_warning": prof["warning"],
         "c_diag_hex": c_diag.hex().upper(),
         "payload_02e1_hex": payload_4.hex().upper(),
+        "idp_hex": idp_hex,
+        "idp_source": idp_source,
         "post_passport": post_passport,
         "post_status": post_status,
         "saved_files": saved_files,
@@ -1379,6 +2784,7 @@ def can_elv_reset_idac(
 _ELV_PRECONDITION_LABELS: dict[int, tuple[str, str]] = {
     0x01: ("двигатель запущен (RPM > 0)", "engine running (RPM > 0)"),
     0x02: ("нет авторизации WFS5 / KL15 (0x3C0 + 0x01A/0x01B)", "WFS5 / KL15 authorization not active (0x3C0 + 0x01A/0x01B)"),
+    0x03: ("обороты первичного вала КП не равны 0", "transmission input speed not zero"),
     0x05: ("автомобиль движется (скорость > 0)", "vehicle moving (speed > 0)"),
     0x81: ("активна 10-минутная блокировка загрузчика (0xA7)", "10-minute bootloader security lockout active (0xA7)"),
 }
@@ -1708,13 +3114,10 @@ def can_elv_check_bootloader(
             dflash_bytes = link.read_dflash_32k(reporter=reporter)
             parsed = elv_parse_dflash(dflash_bytes)
             if not parsed["all_crc_ok"]:
-                raise RuntimeError(
-                    tr(
-                        f"Ошибка целостности считанного Data Flash ({parsed['crc_valid_count']}/{parsed['crc_total_count']} CRC) — "
-                        "авторизация WFS5 отменена.",
-                        f"DFLASH integrity check failed ({parsed['crc_valid_count']}/{parsed['crc_total_count']} CRCs) — "
-                        "WFS5 authorization aborted.",
-                    )
+                raise _dflash_integrity_error(
+                    parsed,
+                    action_ru="авторизация WFS5 отменена.",
+                    action_en="WFS5 authorization aborted.",
                 )
             pre_idac_state = parsed["block04"]["idac_state"]
             slot_a_hex = parsed["block34"]["slot_a_hex"]
