@@ -1,4 +1,4 @@
-"""VAG MQB 13 ACC Radar / J428 (Bosch MRR1Plus 3Q0 & MRRevo14F 5Q0/3QF) live CAN/UDS/XCP workflows."""
+"""VAG MQB 13 ACC Radar / J428 (Bosch MRRevo14F Gen1 3Q0 & Gen2 5Q0/3QF) live CAN/UDS/XCP workflows."""
 
 from __future__ import annotations
 
@@ -43,6 +43,8 @@ from contitool.core.mrr import (
     MRR_FAST_CAN_TIMEOUT_LOOPS,
     MRR_FAST_READ_DRIVER_ADDRESS,
     MRR_FAST_WRITE_CHUNK_BYTES,
+    MRR_FBLV_SECTOR_ADDR,
+    MRR_FBLV_SECTOR_SIZE,
     MRR_FLASH_DRIVER_ADDRESS,
     MRR_FLASH_DRIVER_HALF_SIZE,
     MRR_FLASH_DRIVER_SIZE,
@@ -52,7 +54,10 @@ from contitool.core.mrr import (
     MRR_FLASH_STREAM_BATCH_BYTES,
     MRR_FLASH_STREAM_TIMEOUT_LOOPS,
     MRR_GEN1_SWAP_PACKAGES,
+    MRR_GEN1_SWAP_STOCK_MODULUS,
     MRR_GEN2_MMU_R31_BASE,
+    MRR_GEN2_SWAP_DEV_MODULUS,
+    MRR_GEN2_SWAP_SERIES_MODULUS,
     MRR_LOGIN_XCP_GATE,
     MRR_LOGIN_XCP_GATE_VW372,
     MRR_SRAM_ADDR,
@@ -81,22 +86,30 @@ from contitool.core.mrr import (
     mrr_detect_profile,
     mrr_extract_cp_affected_sectors,
     mrr_extract_swap_affected_sectors,
+    mrr_extract_swap_rsa_affected_sectors,
+    mrr_extract_swap_rsa_check_affected_sectors,
     mrr_fblv_compute_key,
     mrr_frf_compatibility,
     mrr_get_eraserouti_driver,
     mrr_get_profile,
     mrr_inspect_cflash_cp_state,
     mrr_inspect_cflash_swap_state,
+    mrr_inspect_fblv_rsa_state,
+    mrr_inspect_swap_rsa_check,
+    mrr_inspect_swap_rsa_key,
     mrr_inspect_swap_sites,
     mrr_is_virgin_ika,
     mrr_parse_dflash_fee,
     mrr_parse_swap_uds_response,
+    mrr_patch_fblv_rsa_check,
+    mrr_patch_swap_rsa_check,
     mrr_read_frf,
+    mrr_set_swap_rsa_key,
     mrr_sum32_be,
     mrr_support_info,
     mrr_xcp_compute_key,
 )
-from contitool.i18n import tr
+from contitool.i18n import localized, tr
 from contitool.progress import NULL_REPORTER, OperationReporter
 
 # Exact RX IDs from 13 ACC Radar on Extended CAN (ch2) -> J533 bridge hardware GAFL filter
@@ -285,7 +298,7 @@ class MrrCanLink(J533CanLink):
     def _is_dpdu_bus(self) -> bool:
         return (
             self.interface == "dpdu"
-            or getattr(getattr(self.bus, "__class__", None), "__name__", "") == "DPduBus"
+            or getattr(getattr(self.bus, "__class__", None), "__name__", "") in ("DPduBus", "OpenPduBus")
         )
 
     def _is_fake_bus(self) -> bool:
@@ -366,10 +379,10 @@ class MrrCanLink(J533CanLink):
                     detail = f" ({refusal})" if refusal else ""
                     raise TimeoutError(
                         tr(
-                            f"Адаптер D-PDU не смог открыть аппаратный канал UDS ISO-TP для 13 ACC Radar "
-                            f"(0x{self.UDS_TX_ID:03X} → 0x{self.UDS_RX_ID:03X}){detail}.",
-                            f"D-PDU adapter could not open a hardware UDS ISO-TP link for 13 ACC Radar "
-                            f"(0x{self.UDS_TX_ID:03X} → 0x{self.UDS_RX_ID:03X}){detail}.",
+                            "can.mrr.d_pdu_adapter_could_not_open_hardware",
+                            uds_tx_id=f'{self.UDS_TX_ID:03X}',
+                            uds_rx_id=f'{self.UDS_RX_ID:03X}',
+                            detail=detail,
                         )
                     )
                 return super().request_uds(
@@ -451,33 +464,14 @@ class MrrCanLink(J533CanLink):
         if not raw_dids:
             if self.via_bridge:
                 raise RuntimeError(
-                    tr(
-                        "Радар 13 ACC (0x757 → 0x7C1) не ответил через RAM-мост J533 ch3 ↔ ch2 ни на один DID паспорта UDS. "
-                        "Проверьте, что радар подключён именно к шине Extended CAN ch2 шлюза J533 (T20 Pin 7 CAN-L / Pin 17 CAN-H), "
-                        "а не к Komfort (Pin 5 / 15) или Antrieb (Pin 6 / 16): в штатном режиме J533 рассылает UDS по всем шинам, "
-                        "но RAM-мост связывает строго ch2. Также проверьте питание +12 В, массу и терминатор 120 Ом.",
-                        "13 ACC Radar (0x757 → 0x7C1) did not answer any UDS passport DID over the J533 ch3 ↔ ch2 RAM bridge. "
-                        "Verify that the radar is wired specifically to J533 Extended CAN ch2 (T20 Pin 7 CAN-L / Pin 17 CAN-H), "
-                        "not Komfort (Pin 5 / 15) or Antrieb (Pin 6 / 16): in normal Application mode J533 broadcasts UDS to all sub-buses, "
-                        "whereas the RAM bridge links strictly ch2. Also check +12 V power, ground, and 120 Ω termination.",
-                    )
+                    tr("can.mrr.13_acc_radar_0x757_0x7c1_did_not_2")
                 )
             if self.via_gateway:
                 raise RuntimeError(
-                    tr(
-                        "Радар 13 ACC (0x757 → 0x7C1) не ответил через штатную маршрутизацию шлюза J533 ни на один DID паспорта UDS. "
-                        "Проверьте питание +12 В / зажигание (KL15), массу, подключение к Extended CAN шлюза и терминатор 120 Ом.",
-                        "13 ACC Radar (0x757 → 0x7C1) did not answer any UDS passport DID over native J533 gateway routing. "
-                        "Check +12 V power / ignition (KL15), ground, gateway Extended CAN wiring, and 120 Ω termination.",
-                    )
+                    tr("can.mrr.13_acc_radar_0x757_0x7c1_did_not_3")
                 )
             raise RuntimeError(
-                tr(
-                    "Радар 13 ACC (0x757 → 0x7C1) не ответил ни на один диагностический DID паспорта UDS. "
-                    "Проверьте питание +12 В, массу, шину Extended CAN и терминатор 120 Ом.",
-                    "13 ACC Radar (0x757 → 0x7C1) did not answer any UDS passport DID. "
-                    "Check +12 V power, ground, Extended CAN wiring, and 120 Ω termination.",
-                )
+                tr("can.mrr.13_acc_radar_0x757_0x7c1_did_not")
             )
         passport["raw_dids"] = raw_dids
         self._detected_sw = str(passport.get("sw_version") or "").strip().upper() or None
@@ -611,6 +605,7 @@ class MrrCanLink(J533CanLink):
         timeout: float = 2.5,
     ) -> tuple[bytes, list[bytes]]:
         raw = bytes(payload)
+        self._maybe_recycle_tx()
         self.send_frame(self.xcp_tx_id, raw, pad=0x00)
         deadline = time.monotonic() + timeout
         burst: list[bytes] = []
@@ -801,10 +796,7 @@ class MrrCanLink(J533CanLink):
                 live_sw = _clean_ascii(self.read_did(0xF189, timeout=1.0)).strip().upper()
         gate_login = self._xcp_gate_login_addend()
         reporter.info(
-            tr(
-                f"Активация XcpGate (DID 0x0902 = 0x08) через UDS (Login {gate_login})…",
-                f"Enabling XcpGate (DID 0x0902 = 0x08) over UDS (Login {gate_login})…",
-            )
+            tr("can.mrr.enabling_xcpgate_did_0x0902_0x08_over_uds", gate_login=gate_login)
         )
 
         unlocked = False
@@ -841,12 +833,9 @@ class MrrCanLink(J533CanLink):
                     nrc_name = "exceededNumberOfAttempts" if exc.nrc == 0x36 else "requiredTimeDelayNotExpired"
                     raise RuntimeError(
                         tr(
-                            f"Доступ SecurityAccess (27 03/04) для активации XcpGate заблокирован таймером "
-                            f"(NRC 0x{exc.nrc:02X} {nrc_name}): подождите ~10 минут при включённом питании "
-                            "радара (не выключая +12 В) и повторите попытку.",
-                            f"SecurityAccess (27 03/04) for XcpGate activation is locked out by time delay "
-                            f"(NRC 0x{exc.nrc:02X} {nrc_name}): wait ~10 minutes with radar power ON "
-                            "(do not cycle +12 V) and retry.",
+                            "can.mrr.securityaccess_27_03_04_xcpgate_activation_locked",
+                            nrc=f'{exc.nrc:02X}',
+                            nrc_name=nrc_name,
                         )
                     ) from exc
                 if exc.nrc == 0x35:
@@ -864,19 +853,11 @@ class MrrCanLink(J533CanLink):
         if not unlocked:
             if last_nrc_35 is not None:
                 raise RuntimeError(
-                    tr(
-                        "Радар 13 ACC отклонил ключ SecurityAccess (27 04, NRC 0x35 invalidKey) при активации XcpGate: "
-                        "логин доступа не принят текущей версией ПО (повторные неверные попытки включат блокировку NRC 0x36/0x37).",
-                        "13 ACC Radar rejected the SecurityAccess key (27 04, NRC 0x35 invalidKey) while enabling XcpGate: "
-                        "the login key was not accepted by this firmware (repeated failed attempts will trigger NRC 0x36/0x37 lockout).",
-                    )
+                    tr("can.mrr.13_acc_radar_rejected_securityaccess_key_27")
                 ) from last_nrc_35
             detail = f": {last_err}" if last_err is not None else ""
             raise RuntimeError(
-                tr(
-                    f"Не удалось разблокировать SecurityAccess (27 03/04) радара 13 ACC перед записью XcpGate (DID 0x0902){detail}.",
-                    f"Failed to unlock 13 ACC Radar SecurityAccess (27 03/04) before writing XcpGate (DID 0x0902){detail}.",
-                )
+                tr("can.mrr.failed_unlock_13_acc_radar_securityaccess_27", detail=detail)
             ) from last_err
 
         orig_0902 = 0x00
@@ -919,14 +900,7 @@ class MrrCanLink(J533CanLink):
             if not wrote_in_4f:
                 if first_write_err.nrc == 0x31:
                     raise RuntimeError(
-                        tr(
-                            "Радар 13 ACC отклонил запись канала DID 0x0902 (2E 09 02, NRC 0x31 requestOutOfRange): "
-                            "данная ранняя прошивка EV_ACCMRRBoschVW372 не поддерживает канал адаптации XcpGate по UDS. "
-                            "Для операций по XCP обновите ПО радара (FRF) до поддерживаемой версии либо используйте операции по чистому UDS.",
-                            "13 ACC Radar rejected DID 0x0902 write (2E 09 02, NRC 0x31 requestOutOfRange): "
-                            "this early EV_ACCMRRBoschVW372 firmware does not expose adaptation DID 0x0902 (XcpGate) over UDS. "
-                            "Update radar firmware (FRF) to a supported version for XCP operations or use pure-UDS workflows.",
-                        )
+                        tr("can.mrr.13_acc_radar_rejected_did_0x0902_write")
                     ) from first_write_err
                 raise first_write_err
         readback = self.read_did(0x0902, timeout=1.2)
@@ -1047,20 +1021,20 @@ class MrrCanLink(J533CanLink):
                 if abort_hint:
                     raise RuntimeError(
                         tr(
-                            f"Ошибка проверки контрольной суммы XCP BUILD_CHECKSUM по адресу 0x{address + off:08X} "
-                            f"({len(chunk)} Б): получено 0x{actual:08X}, ожидалось 0x{expected:08X}. "
-                            "Стирание Code Flash отменено — повторите чтение сектора.",
-                            f"XCP BUILD_CHECKSUM mismatch at 0x{address + off:08X} ({len(chunk)} B): "
-                            f"got 0x{actual:08X}, expected 0x{expected:08X}. "
-                            "Code Flash erase aborted — re-read the sector.",
+                            "can.mrr.xcp_build_checksum_mismatch_0x_address_chunk",
+                            address=f'{address + off:08X}',
+                            chunk_count=len(chunk),
+                            actual=f'{actual:08X}',
+                            expected=f'{expected:08X}',
                         )
                     )
                 raise RuntimeError(
                     tr(
-                        f"Ошибка проверки контрольной суммы XCP BUILD_CHECKSUM после записи по адресу "
-                        f"0x{address + off:08X} ({len(chunk)} Б): получено 0x{actual:08X}, ожидалось 0x{expected:08X}.",
-                        f"Post-write XCP BUILD_CHECKSUM mismatch at 0x{address + off:08X} ({len(chunk)} B): "
-                        f"got 0x{actual:08X}, expected 0x{expected:08X}.",
+                        "can.mrr.post_write_xcp_build_checksum_mismatch_0x",
+                        address=f'{address + off:08X}',
+                        chunk_count=len(chunk),
+                        actual=f'{actual:08X}',
+                        expected=f'{expected:08X}',
                     )
                 )
             done = off + len(chunk)
@@ -1094,12 +1068,7 @@ class MrrCanLink(J533CanLink):
         attempts = max(1, int(retries) + 1)
         if use_checksum_skip:
             reporter.warning(
-                tr(
-                    "Включён эвристический пропуск пустых блоков (use_checksum_skip, ADD_44): для критических "
-                    "бэкапов и прошивки секторов рекомендуется полное чтение без пропуска.",
-                    "Heuristic blank-block skipping (use_checksum_skip, ADD_44) is enabled: full reads without "
-                    "skipping are recommended for critical backups and flash programming.",
-                )
+                tr("can.mrr.heuristic_blank_block_skipping_use_checksum_skip")
             )
 
         while len(output) < length:
@@ -1366,7 +1335,9 @@ class MrrCanLink(J533CanLink):
         non_empty: list[tuple[str, int, int]],
     ) -> bool:
         """Return True when the 25 KiB/s 0x77E burst RAM reader can run safely on this link & profile."""
-        if self._fast_read_failed or self._is_dpdu_bus():
+        if self._fast_read_failed or (
+            self._is_dpdu_bus() and not bool(getattr(self.bus, "every_id_raw", False))
+        ):
             return False
         # Native J533 Application-mode routing forwards UDS (0x757/0x7C1) and 29-bit XCP (0x1BFEBA00/01),
         # but NEVER forwards 11-bit Fast CAN 0x77E from Extended CAN ch2 to Diag CAN ch3.
@@ -1459,8 +1430,16 @@ class MrrCanLink(J533CanLink):
         try:
             self.xcp_configure_sram_exec(True, profile=prof)
             self.xcp_write_ram(drv_addr, driver_code, ram_end=ram_end)
+            # Bound Can_RxIsr burst duration strictly inside the OS SBC window-watchdog margin:
+            # MPC5675K Gen 2 (180 MHz, 16 ms window, 9.92 ms OS kick): 24 frames (192 B = ~5.3 ms) -> 9.92 + 5.3 < 16 ms.
+            # MPC5674K Gen 1 (90 MHz, 32 ms window, 19.86 ms OS kick): 48 frames (384 B = ~10.6 ms) -> 19.86 + 10.6 < 32 ms.
+            max_chunk_bytes = min(
+                MRR_FAST_CAN_CHUNK_SIZE,
+                192 if str(prof.get("mcu") or "") == "MPC5675K" else 384,
+            )
+            max_burst_frames = max_chunk_bytes // 8
             first_addr, first_len = non_empty[0][1], non_empty[0][2]
-            initial_frames = min(64, (first_len + 7) // 8)
+            initial_frames = min(max_burst_frames, (first_len + 7) // 8)
             initial_ctrl = mrr_build_fast_read_control_block(
                 first_addr,
                 initial_frames * 8,
@@ -1485,7 +1464,7 @@ class MrrCanLink(J533CanLink):
                     while len(output) < reg_len:
                         reporter.check_cancelled()
                         chunk_addr = reg_addr + len(output)
-                        chunk_len = min(MRR_FAST_CAN_CHUNK_SIZE, reg_len - len(output))
+                        chunk_len = min(max_chunk_bytes, reg_len - len(output))
                         n_frames = (chunk_len + 7) // 8
                         chunk_data: bytes | None = None
                         last_chunk_err: Exception | None = None
@@ -1513,7 +1492,9 @@ class MrrCanLink(J533CanLink):
                                     expected_frames=n_frames,
                                     timeout=2.5,
                                 )
-                            except (TimeoutError, RuntimeError) as exc:
+                            except (TimeoutError, RuntimeError, can.CanError) as exc:
+                                if bool(getattr(self.bus, "spent", False)):
+                                    raise
                                 last_chunk_err = exc
                                 state["expected_addr"] = -1
                                 continue
@@ -1561,8 +1542,8 @@ class MrrCanLink(J533CanLink):
                             ]
                     results.append((name, bytes(output), calls, time.monotonic() - reg_started))
             return results
-        except (TimeoutError, RuntimeError) as exc:
-            if chunks_ok == 0:
+        except (TimeoutError, RuntimeError, can.CanError) as exc:
+            if chunks_ok == 0 and not bool(getattr(self.bus, "spent", False)):
                 fallback_err = exc
             else:
                 primary_exc = True
@@ -1586,10 +1567,7 @@ class MrrCanLink(J533CanLink):
                     if cleanup_err is None:
                         cleanup_err = exc
                     reporter.warning(
-                        tr(
-                            f"Предупреждение при очистке SRAM после Fast-чтения ({step_name}): {exc}",
-                            f"SRAM cleanup warning after Fast read ({step_name}): {exc}",
-                        )
+                        tr("can.mrr.sram_cleanup_warning_after_fast_read_step", step_name=step_name, exc=exc)
                     )
             if cleanup_err is not None and not primary_exc and fallback_err is None:
                 raise cleanup_err
@@ -1602,10 +1580,7 @@ class MrrCanLink(J533CanLink):
         if not fallback_to_short_upload:
             raise _MrrFastReadUnavailable(str(fallback_err)) from fallback_err
         reporter.warning(
-            tr(
-                f"Быстрое чтение 0x77E недоступно ({fallback_err}) — автоматический переход на стандартное чтение XCP SHORT_UPLOAD…",
-                f"Fast 0x77E burst read unavailable ({fallback_err}) — falling back to standard XCP SHORT_UPLOAD…",
-            )
+            tr("can.mrr.fast_0x77e_burst_read_unavailable_fallback_err", fallback_err=fallback_err)
         )
         return self._xcp_read_regions_short_upload(regions, reporter=reporter)
 
@@ -1887,12 +1862,7 @@ class MrrCanLink(J533CanLink):
         prof = profile or mrr_get_profile(self.sw_profile or "0192")
         if not prof.get("verified", True) or not prof.get("flash_write_supported"):
             raise RuntimeError(
-                tr(
-                    f"Прямая запись секторов Code Flash по XCP поддерживается только для проверенных профилей "
-                    f"(0130, 0192, 0194, 0196, 0682, X720, 0771, 0780; текущий: {prof['sw']}).",
-                    f"Direct XCP Code Flash sector programming is supported only for verified profiles "
-                    f"(0130, 0192, 0194, 0196, 0682, X720, 0771, 0780; got {prof['sw']}).",
-                )
+                tr("can.mrr.direct_xcp_code_flash_sector_programming_supported", sw=prof['sw'])
             )
         drv_bytes = driver_image if driver_image is not None else mrr_get_eraserouti_driver(prof["sw"])
         if len(drv_bytes) != MRR_FLASH_DRIVER_SIZE:
@@ -2056,8 +2026,9 @@ class MrrCanLink(J533CanLink):
                     for addr, data, entry in to_write:
                         reporter.info(
                             tr(
-                                f"Стирание и прошивка сектора Code Flash 0x{addr:08X} ({len(data) // 1024} КиБ)…",
-                                f"Erasing and programming Code Flash sector 0x{addr:08X} ({len(data) // 1024} KiB)…",
+                                "can.mrr.erasing_programming_code_flash_sector_0x_addr",
+                                addr=f'{addr:08X}',
+                                data_count=len(data) // 1024,
                             )
                         )
                         ctrl_params = (
@@ -2147,8 +2118,9 @@ class MrrCanLink(J533CanLink):
                                 cleanup_err = exc
                             reporter.warning(
                                 tr(
-                                    f"Предупреждение при очистке SRAM после записи Flash ({step_name}): {exc}",
-                                    f"SRAM cleanup warning after Flash write ({step_name}): {exc}",
+                                    "can.mrr.sram_cleanup_warning_after_flash_write_step",
+                                    step_name=step_name,
+                                    exc=exc,
                                 )
                             )
                         except BaseException:
@@ -2201,12 +2173,7 @@ class MrrCanLink(J533CanLink):
                 )
             except _MrrFastReadUnavailable as exc:
                 reporter.warning(
-                    tr(
-                        f"Быстрое чтение 0x77E недоступно при пост-проверке ({exc}) — "
-                        "проверка через XCP BUILD_CHECKSUM + выборочное чтение изменённых байт…",
-                        f"Fast 0x77E read unavailable during post-write verification ({exc}) — "
-                        "verifying via XCP BUILD_CHECKSUM + changed-byte spot readback…",
-                    )
+                    tr("can.mrr.fast_0x77e_read_unavailable_during_post_write", exc=exc)
                 )
                 _verify_post_via_checksum()
             else:
@@ -2229,10 +2196,7 @@ class MrrCanLink(J533CanLink):
                         )
         else:
             reporter.info(
-                tr(
-                    "Проверка записанных секторов через XCP BUILD_CHECKSUM (1 КиБ блоки) и чтение изменённых областей…",
-                    "Verifying programmed sectors via XCP BUILD_CHECKSUM (1 KiB blocks) & changed-byte spot readback…",
-                )
+                tr("can.mrr.verifying_programmed_sectors_via_xcp_build_checksum")
             )
             _verify_post_via_checksum()
         return {
@@ -2244,12 +2208,7 @@ class MrrCanLink(J533CanLink):
 
 def _warn_dpdu_29bit_mrr(reporter: OperationReporter) -> None:
     reporter.warning(
-        tr(
-            "29-битный режим D-PDU RawMode для XCP (0x1BFEBA00/01) радара 13 ACC не проверен на реальном "
-            "оборудовании; рекомендуется нативный CAN-адаптер (CANable / gs_usb / PCAN / SocketCAN).",
-            "29-bit D-PDU RawMode for 13 ACC Radar XCP (0x1BFEBA00/01) is unverified on hardware; "
-            "a native CAN adapter (CANable / gs_usb / PCAN / SocketCAN) is recommended.",
-        )
+        tr("can.mrr.29_bit_d_pdu_rawmode_13_acc")
     )
 
 
@@ -2261,21 +2220,15 @@ def _require_bosch_mrr_platform(passport: dict[str, Any], sup: dict[str, Any]) -
     sw = str(passport.get("sw_version") or sup.get("sw_version") or "").strip()
     sys_name = str(passport.get("system_name") or "").strip()
     asam = str(passport.get("asam_odx") or "").strip()
-    unit_ru = f"{pn} (ПО {sw})" if (pn and sw) else (pn or (f"ПО {sw}" if sw else "13 ACC"))
-    unit_en = f"{pn} (SW {sw})" if (pn and sw) else (pn or (f"SW {sw}" if sw else "13 ACC"))
+    unit = (
+        tr("common.part_with_version", pn=pn, sw=sw)
+        if pn and sw
+        else pn or (tr("common.software_with_version", sw=sw) if sw else '13 ACC')
+    )
     meta_parts = [x for x in (sys_name, asam) if x]
     meta_str = f" [{', '.join(meta_parts)}]" if meta_parts else ""
     raise RuntimeError(
-        tr(
-            f"Радар 13 ACC {unit_ru}{meta_str} относится к неподдерживаемой платформе (не Bosch MRR1Plus / MRRevo14F). "
-            "XCP (0x1BFEBA00), активация XcpGate (Login 24085), чтение памяти и патчи CP/SWaP Bosch MRR "
-            "применимы только к радарам Bosch MRR1Plus (3Q0) и MRRevo14F (5Q0 / 3QF) на MPC5674K / MPC5675K. "
-            "Для этого блока доступно только чтение паспорта, статуса и DTC по UDS.",
-            f"13 ACC Radar {unit_en}{meta_str} belongs to an unsupported radar platform (not Bosch MRR1Plus / MRRevo14F). "
-            "Bosch MRR XCP (0x1BFEBA00), XcpGate activation (Login 24085), memory reads, and CP/SWaP patching "
-            "apply only to Bosch MRR1Plus (3Q0) and MRRevo14F (5Q0 / 3QF) on MPC5674K / MPC5675K. "
-            "Only UDS passport, status, and DTC reading is available for this unit.",
-        )
+        tr("can.mrr.13_acc_radar_unit_meta_str_belongs", unit=unit, meta_str=meta_str)
     )
 
 
@@ -2295,14 +2248,10 @@ def _require_matching_mrr_sw_profile(
     if live_sw != override:
         raise RuntimeError(
             tr(
-                f"Выбранный вручную профиль ПО MRR ({override}) не совпадает с версией ПО подключённого радара "
-                f"({live_sw}, деталь {passport.get('part_number') or '—'}). "
-                "Опасная запись в SRAM / Code Flash отменена, чтобы не повредить неверные адреса "
-                "(укажите точный профиль ПО или передайте force=True).",
-                f"Manual MRR SW profile override ({override}) does not match live radar SW version "
-                f"({live_sw}, part {passport.get('part_number') or '—'}). "
-                "Refusing SRAM / Code Flash write to prevent corrupting wrong addresses "
-                "(select the matching SW profile or pass force=True).",
+                "can.mrr.manual_mrr_sw_profile_override_override_does",
+                override=override,
+                live_sw=live_sw,
+                part_number=passport.get('part_number') or '—',
             )
         )
 
@@ -2313,18 +2262,7 @@ _DISCOVERED_MRR_BRIDGE_CHANNEL_BY_PORT: dict[tuple[str, str], int] = {}
 
 def _err_mrr_flash_requires_fast_can() -> RuntimeError:
     return RuntimeError(
-        tr(
-            "Запись секторов Code Flash (отключение CP / активация SWaP) невозможна через штатную "
-            "маршрутизацию шлюза J533: штатная прошивка J533 не пересылает 11-битные кадры Fast CAN 0x77E "
-            "(READY-квитанции драйвера прошивки) с шины Extended CAN на диагностическую шину Diag CAN. "
-            "Необходим активный RAM-мост J533 (ch2) либо прямое подключение радара 13 ACC к шине Extended CAN "
-            "на столе (без шлюза; рекомендуется нативный CAN-адаптер CANable / SLCAN / candleLight).",
-            "Code Flash sector programming (CP disable / SWaP activation) cannot run over native J533 "
-            "gateway routing: stock J533 firmware does not forward 11-bit Fast CAN 0x77E READY frames "
-            "from Extended CAN to Diag CAN. Either an active J533 RAM bridge (ch2) or a direct bench "
-            "Extended CAN connection to the 13 ACC radar (without gateway; native CANable / SLCAN / "
-            "candleLight adapter recommended) is required.",
-        )
+        tr("can.mrr.code_flash_sector_programming_cp_disable_swap")
     )
 
 
@@ -2497,12 +2435,7 @@ def _managed_mrr_session(
     if via_gateway and needs_raw_extended_can:
         if not gateway_bridge:
             raise RuntimeError(
-                tr(
-                    "Операции по 29-битному XCP (чтение памяти, IKA/GFA, патч Code Flash) через шлюз требуют "
-                    "шлюз Continental 3Q0 907 530 и адаптер с произвольным raw CAN для RAM-моста ch3 ↔ ch2.",
-                    "29-bit XCP operations (memory read, IKA/GFA extraction, Code Flash patching) through a gateway "
-                    "require a Continental 3Q0 907 530 gateway and an arbitrary raw-CAN adapter for the ch3 ↔ ch2 RAM bridge.",
-                )
+                tr("can.mrr.29_bit_xcp_operations_memory_read_ika")
             )
         if interface == "dpdu":
             _warn_dpdu_29bit_mrr(reporter)
@@ -2570,8 +2503,8 @@ def _managed_mrr_session(
                         if cand_ch != gateway_channel:
                             reporter.info(
                                 tr(
-                                    f"Радар 13 ACC обнаружен на шине шлюза J533 {bridge_bus_label(cand_ch)}.",
-                                    f"13 ACC Radar detected on J533 sub-bus {bridge_bus_label(cand_ch)}.",
+                                    "can.mrr.13_acc_radar_detected_j533_sub_bus",
+                                    bridge_bus_label=bridge_bus_label(cand_ch),
                                 )
                             )
                         yield link, True
@@ -2581,10 +2514,9 @@ def _managed_mrr_session(
                         next_ch = cand_channels[idx + 1]
                         reporter.warning(
                             tr(
-                                f"Радар 13 ACC (0x757 → 0x7C1) не ответил на шине {bridge_bus_label(cand_ch)} — "
-                                f"автопоиск на следующей шине J533 ({bridge_bus_label(next_ch)})…",
-                                f"13 ACC Radar (0x757 → 0x7C1) did not answer on {bridge_bus_label(cand_ch)} — "
-                                f"probing next J533 sub-bus ({bridge_bus_label(next_ch)})…",
+                                "can.mrr.13_acc_radar_0x757_0x7c1_did_not_4",
+                                bridge_bus_label=bridge_bus_label(cand_ch),
+                                bridge_bus_label_2=bridge_bus_label(next_ch),
                             )
                         )
             if need_next_probe:
@@ -2599,12 +2531,7 @@ def _managed_mrr_session(
             raise _err_mrr_flash_requires_fast_can()
 
         reporter.warning(
-            tr(
-                "Радар 13 ACC не ответил через RAM-мост J533 (ch2 / ch0 / ch1 / ch4 / ch5) — "
-                "переход на штатную маршрутизацию UDS + XCP (0x1BFEBA00/01) приложения J533.",
-                "13 ACC Radar did not answer over the J533 RAM bridge (ch2 / ch0 / ch1 / ch4 / ch5) — "
-                "falling back to native J533 Application-mode UDS + XCP (0x1BFEBA00/01) routing.",
-            )
+            tr("can.mrr.13_acc_radar_did_not_answer_over")
         )
         with MrrCanLink(
             port,
@@ -2637,10 +2564,10 @@ def _managed_mrr_session(
                     detail = f" ({refusal})" if refusal else ""
                     raise TimeoutError(
                         tr(
-                            f"Адаптер D-PDU не смог открыть аппаратный канал UDS ISO-TP для 13 ACC Radar "
-                            f"(0x{link.UDS_TX_ID:03X} → 0x{link.UDS_RX_ID:03X}){detail}.",
-                            f"D-PDU adapter could not open a hardware UDS ISO-TP link for 13 ACC Radar "
-                            f"(0x{link.UDS_TX_ID:03X} → 0x{link.UDS_RX_ID:03X}){detail}.",
+                            "can.mrr.d_pdu_adapter_could_not_open_hardware",
+                            uds_tx_id=f'{link.UDS_TX_ID:03X}',
+                            uds_rx_id=f'{link.UDS_RX_ID:03X}',
+                            detail=detail,
                         )
                     )
                 yield link, False
@@ -2715,7 +2642,7 @@ def can_mrr_status(
         reporter.step(
             1,
             2,
-            tr("Чтение паспорта 13 ACC Radar (J428)…", "Reading 13 ACC Radar (J428) passport…"),
+            tr("can.mrr.reading_13_acc_radar_j428_passport"),
         )
         passport = link.read_passport()
         prof = mrr_detect_profile(passport, sw_version=sw_profile or "")
@@ -2727,7 +2654,7 @@ def can_mrr_status(
         reporter.step(
             2,
             2,
-            tr("Чтение статуса защиты компонентов (KS), SWaP (3C00), XcpGate и ошибок DTC…", "Reading Component Protection (KS), SWaP (3C00), XcpGate & DTCs…"),
+            tr("can.mrr.reading_component_protection_ks_swap_3c00_xcpgate"),
         )
         status = link.read_status_dids()
         swap_uds: dict[str, Any] | None = None
@@ -2738,12 +2665,12 @@ def can_mrr_status(
                 generation=gen,
             )
         except Exception as exc:  # noqa: BLE001
-            reporter.warning(tr(f"Не удалось считать состояние SWaP (22 3C 00): {exc}", f"Could not read SWaP status (22 3C 00): {exc}"))
+            reporter.warning(tr("can.mrr.could_not_read_swap_status_22_3c", exc=exc))
         dtcs: list[dict[str, Any]] | None = None
         try:
             dtcs = link.read_dtcs()
         except Exception as exc:  # noqa: BLE001
-            reporter.warning(tr(f"Не удалось считать ошибки DTC: {exc}", f"Could not read DTCs: {exc}"))
+            reporter.warning(tr("can.mrr.could_not_read_dtcs_exc", exc=exc))
         return {
             "ecu": "13_MRR",
             "ecu_kind": "mrr",
@@ -2792,7 +2719,7 @@ def can_mrr_swap_status(
         reporter.step(
             1,
             2,
-            tr("Чтение паспорта 13 ACC Radar (J428)…", "Reading 13 ACC Radar (J428) passport…"),
+            tr("can.mrr.reading_13_acc_radar_j428_passport"),
         )
         passport = link.read_passport()
         prof = mrr_detect_profile(passport, sw_version=sw_profile or "")
@@ -2801,10 +2728,7 @@ def can_mrr_swap_status(
         reporter.step(
             2,
             2,
-            tr(
-                "Чтение состояния SWaP / FeC по UDS (22 3C 00 / 3C 0A / 3C 05)…",
-                "Reading SWaP / FeC status over UDS (22 3C 00 / 3C 0A / 3C 05)…",
-            ),
+            tr("can.mrr.reading_swap_fec_status_over_uds_22"),
         )
         swap_uds = link.read_swap_status_uds(
             include_metadata=include_metadata,
@@ -2814,14 +2738,11 @@ def can_mrr_swap_status(
         for feat in swap_uds.get("features") or []:
             reporter.info(
                 f"FS-ID 0x{feat['fsid_hex']}: {feat['status_hex']} "
-                f"({tr(feat['label_ru'], feat['label_en'])}) — {tr(feat['name_ru'], feat['name_en'])}"
+                f"({localized(feat['label_ru'], feat['label_en'])}) — {localized(feat['name_ru'], feat['name_en'])}"
             )
         if not swap_uds.get("features"):
             reporter.info(
-                tr(
-                    "В DID 0x3C00 нет установленных сертификатов SWaP/FeC (пустой ответ 00 00 00 00 00).",
-                    "No installed SWaP/FeC certificates reported in DID 0x3C00 (empty 00 00 00 00 00).",
-                )
+                tr("can.mrr.no_installed_swap_fec_certificates_reported_did")
             )
         return {
             "ecu": "13_MRR",
@@ -2866,7 +2787,7 @@ def can_mrr_read_keys(
         sw_profile=sw_profile,
         reporter=reporter,
     ) as (link, bridged):
-        reporter.step(1, 3, tr("Чтение паспорта и статуса 13 ACC Radar…", "Reading 13 ACC Radar passport & status…"))
+        reporter.step(1, 3, tr("can.mrr.reading_13_acc_radar_passport_status"))
         passport = link.read_passport()
         prof = mrr_detect_profile(passport, sw_version=sw_profile or "")
         sup = mrr_support_info(passport, sw_version=sw_profile or "")
@@ -2875,16 +2796,13 @@ def can_mrr_read_keys(
             reporter.warning(sup["warning"])
         status = link.read_status_dids()
 
-        reporter.step(2, 3, tr("Подключение и разблокировка XCP (0x1BFEBA00)…", "Connecting and unlocking XCP (0x1BFEBA00)…"))
+        reporter.step(2, 3, tr("can.mrr.connecting_unlocking_xcp_0x1bfeba00"))
         xcp_info = link.ensure_xcp_enabled(reporter=reporter)
 
         reporter.step(
             3,
             3,
-            tr(
-                "Проверка точек патча CP и SWaP/FSC в Code Flash, вычитывание DFLASH0 (64 КиБ) и зеркал IKA / GFA в SRAM…",
-                "Inspecting Code Flash CP & SWaP/FSC patch sites, reading DFLASH0 (64 KiB) & live SRAM IKA / GFA mirrors…",
-            ),
+            tr("can.mrr.inspecting_code_flash_cp_swap_fsc_patch"),
         )
         if prof.get("verified") and prof.get("patches"):
             cflash_cp = link.xcp_inspect_live_cp_patch_state(profile=prof)
@@ -2913,6 +2831,84 @@ def can_mrr_read_keys(
                 "total_points": 0,
                 "points": [],
             }
+        cflash_swap_rsa: dict[str, Any] = {
+            "unit": prof["unit"],
+            "sw": prof["sw"],
+            "family": prof["family"],
+            "mcu": prof["mcu"],
+            "verified": False,
+            "state": "unsupported_sw",
+            "physical_address": None,
+            "modulus_hex": None,
+            "stock_modulus_hex": None,
+        }
+        key_pa = prof.get("swap_rsa_key_pa")
+        stock_mod_hex = prof.get("swap_rsa_stock_modulus_hex")
+        if prof.get("verified") and key_pa is not None and stock_mod_hex:
+            with contextlib.suppress(Exception):
+                raw_mod = link.xcp_read_memory(int(key_pa), 128)
+                if len(raw_mod) == 128:
+                    stock_mod_b = bytes.fromhex(str(stock_mod_hex))
+                    if raw_mod == stock_mod_b:
+                        mod_state = "stock"
+                    elif raw_mod in (
+                        MRR_GEN1_SWAP_STOCK_MODULUS,
+                        MRR_GEN2_SWAP_SERIES_MODULUS,
+                        MRR_GEN2_SWAP_DEV_MODULUS,
+                    ):
+                        mod_state = "known_vag"
+                    else:
+                        mod_state = "custom"
+                    cflash_swap_rsa = {
+                        "unit": prof["unit"],
+                        "sw": prof["sw"],
+                        "family": prof["family"],
+                        "mcu": prof["mcu"],
+                        "verified": True,
+                        "state": mod_state,
+                        "physical_address": f"0x{int(key_pa):08X}",
+                        "modulus_hex": raw_mod.hex(),
+                        "modulus_prefix_hex": raw_mod[:8].hex(),
+                        "stock_modulus_hex": str(stock_mod_hex),
+                        "affected_sectors": [
+                            {"address": f"0x{a:08X}", "size": sz}
+                            for a, sz in (prof.get("swap_rsa_affected_sectors") or ())
+                        ],
+                    }
+        cflash_swap_rsa_check: dict[str, Any] = {
+            "unit": prof["unit"],
+            "sw": prof["sw"],
+            "family": prof["family"],
+            "mcu": prof["mcu"],
+            "verified": False,
+            "state": "unsupported_sw",
+            "physical_address": None,
+        }
+        patch_spec = prof.get("swap_rsa_verify_patch")
+        if prof.get("verified") and patch_spec:
+            pa_chk, st_hex_chk, pt_hex_chk = int(patch_spec[0]), str(patch_spec[1]).lower(), str(patch_spec[2]).lower()
+            st_b_chk = bytes.fromhex(st_hex_chk)
+            pt_b_chk = bytes.fromhex(pt_hex_chk)
+            with contextlib.suppress(Exception):
+                raw_chk = link.xcp_read_memory(pa_chk, len(st_b_chk))
+                if raw_chk == st_b_chk:
+                    chk_state = "stock"
+                elif raw_chk == pt_b_chk:
+                    chk_state = "rsa_disabled"
+                else:
+                    chk_state = "unknown"
+                cflash_swap_rsa_check = {
+                    "unit": prof["unit"],
+                    "sw": prof["sw"],
+                    "family": prof["family"],
+                    "mcu": prof["mcu"],
+                    "verified": True,
+                    "state": chk_state,
+                    "physical_address": f"0x{pa_chk:08X}",
+                    "actual_hex": raw_chk.hex(),
+                    "stock_hex": st_hex_chk,
+                    "patched_hex": pt_hex_chk,
+                }
         dflash_res = link.xcp_read_fast_regions(
             [("dflash0", MRR_DFLASH_ADDR, MRR_DFLASH_SIZE)],
             profile=prof,
@@ -2947,7 +2943,7 @@ def can_mrr_read_keys(
         try:
             dtcs = link.read_dtcs()
         except Exception as exc:  # noqa: BLE001
-            reporter.warning(tr(f"Не удалось считать ошибки DTC: {exc}", f"Could not read DTCs: {exc}"))
+            reporter.warning(tr("can.mrr.could_not_read_dtcs_exc", exc=exc))
 
         swap_uds: dict[str, Any] | None = None
         try:
@@ -2959,7 +2955,7 @@ def can_mrr_read_keys(
                 generation=gen,
             )
         except Exception as exc:  # noqa: BLE001
-            reporter.warning(tr(f"Не удалось считать состояние SWaP (22 3C 00): {exc}", f"Could not read SWaP status (22 3C 00): {exc}"))
+            reporter.warning(tr("can.mrr.could_not_read_swap_status_22_3c", exc=exc))
 
         ika_hex = fee_info.get("ika_hex") or sram_mirrors.get("sram_ika_hex")
         gfa_hex = fee_info.get("gfa_hex") or sram_mirrors.get("sram_gfa_hex")
@@ -3010,6 +3006,8 @@ def can_mrr_read_keys(
             "cflash_cp": cflash_cp,
             "swap_patch_state": cflash_swap["swap_patch_state"],
             "cflash_swap": cflash_swap,
+            "cflash_swap_rsa": cflash_swap_rsa,
+            "cflash_swap_rsa_check": cflash_swap_rsa_check,
             "dflash_fee": fee_info,
             "sram_mirrors": sram_mirrors,
             "dflash_read_sec": round(dflash_sec, 3),
@@ -3024,8 +3022,9 @@ def can_mrr_read_keys(
         if ika_hex:
             reporter.info(
                 tr(
-                    f"Ключи радара считаны: IKA={ika_hex.upper()} | GFA={(gfa_hex or '—').upper()}",
-                    f"Radar keys extracted: IKA={ika_hex.upper()} | GFA={(gfa_hex or '—').upper()}",
+                    "can.mrr.radar_keys_extracted_ika_ika_hex_gfa",
+                    ika_hex=ika_hex.upper(),
+                    gfa_hex=(gfa_hex or '—').upper(),
                 )
             )
         return result
@@ -3134,10 +3133,7 @@ def can_mrr_write_keys(
             sup = mrr_support_info(passport, sw_version=sw_profile or "")
             _require_bosch_mrr_platform(passport, sup)
             reporter.info(
-                tr(
-                    "Текущий IKA не указан — автоматическое чтение текущего IKA по XCP…",
-                    "Current IKA not provided — automatically reading current IKA via XCP…",
-                )
+                tr("can.mrr.current_ika_not_provided_automatically_reading")
             )
             link.ensure_xcp_enabled(reporter=reporter)
             df_res = link.xcp_read_fast_regions(
@@ -3152,7 +3148,7 @@ def can_mrr_write_keys(
                     auto_ika_hex = link.xcp_read_memory(int(prof["sram_ika_addr"]), 16).hex()
             if not auto_ika_hex:
                 raise RuntimeError(
-                    tr("Не удалось определить текущий IKA из DFLASH0 / SRAM", "Could not determine current IKA from DFLASH0 / SRAM")
+                    tr("can.mrr.could_not_determine_current_ika_dflash0_sram")
                 )
             active_ika = bytes.fromhex(auto_ika_hex)
 
@@ -3176,10 +3172,7 @@ def can_mrr_write_keys(
 
         if new_ika_bytes is not None:
             reporter.info(
-                tr(
-                    f"Запись нового IKA (2E 00BE): {new_ika_bytes.hex().upper()}…",
-                    f"Writing new IKA (2E 00BE): {new_ika_bytes.hex().upper()}…",
-                )
+                tr("can.mrr.writing_new_ika_2e_00be_new_ika", new_ika_bytes=new_ika_bytes.hex().upper())
             )
             container_00be = mrr_build_cp_key_container(active_ika, new_ika_bytes, MRR_CP_KEY_TYPE_IKA)
             resp_be = link.request_uds(b"\x2E\x00\xBE" + container_00be, 0x6E, timeout=3.0)
@@ -3193,10 +3186,7 @@ def can_mrr_write_keys(
 
         if new_gfa_bytes is not None:
             reporter.info(
-                tr(
-                    f"Запись группового ключа GFA (2E 00BD): {new_gfa_bytes.hex().upper()}…",
-                    f"Writing vehicle group key GFA (2E 00BD): {new_gfa_bytes.hex().upper()}…",
-                )
+                tr("can.mrr.writing_vehicle_group_key_gfa_2e_00bd", new_gfa_bytes=new_gfa_bytes.hex().upper())
             )
             container_00bd = mrr_build_cp_key_container(active_ika, new_gfa_bytes, MRR_CP_KEY_TYPE_GFA)
             try:
@@ -3205,12 +3195,9 @@ def can_mrr_write_keys(
                 if "00BE" in written:
                     raise RuntimeError(
                         tr(
-                            f"Внимание: новый IKA (2E 00BE) УЖЕ записан в радар ({active_ika.hex().upper()}), "
-                            f"но последующая запись GFA (2E 00BD) завершилась ошибкой: {exc}. "
-                            "Для повторной записи GFA используйте этот новый IKA как текущий.",
-                            f"Warning: new IKA (2E 00BE) was ALREADY written to the radar ({active_ika.hex().upper()}), "
-                            f"but the subsequent GFA write (2E 00BD) failed: {exc}. "
-                            "Use this new IKA as the current IKA when retrying GFA.",
+                            "can.mrr.warning_new_ika_2e_00be_was_already",
+                            active_ika=active_ika.hex().upper(),
+                            exc=exc,
                         )
                     ) from exc
                 raise
@@ -3229,10 +3216,7 @@ def can_mrr_write_keys(
             reset_confirmed = _reset_and_wait_mrr(link, reset_subfn=0x02)
             if not reset_confirmed:
                 reporter.warning(
-                    tr(
-                        "Радар не ответил на UDS 10 01 после сброса 11 02 — проверьте питание и повторите опрос статуса.",
-                        "Radar did not answer UDS 10 01 after 11 02 reset — verify power and poll status again.",
-                    )
+                    tr("can.mrr.radar_did_not_answer_uds_10_01")
                 )
 
         status_after = link.read_status_dids()
@@ -3363,38 +3347,32 @@ def can_mrr_reset_cp_counter(
 
         if not prof.get("verified") or not trigger_addr:
             raise RuntimeError(
-                tr(
-                    f"Сброс счётчика CP в SRAM недоступен для непроверенной версии ПО ({prof['sw']}).",
-                    f"SRAM CP counter reset is not available for unverified SW version ({prof['sw']}).",
-                )
+                tr("can.mrr.sram_cp_counter_reset_not_available_unverified", sw=prof['sw'])
             )
 
         reporter.step(
             1,
             3,
             tr(
-                f"Активация KS_State_AuthSuccess @ 0x{int(trigger_addr):08X} для сброса счётчика CP в DFLASH0…",
-                f"Triggering KS_State_AuthSuccess @ 0x{int(trigger_addr):08X} to reset CP counter in DFLASH0…",
+                "can.mrr.triggering_ks_state_authsuccess_0x_trigger_addr",
+                trigger_addr=f'{int(trigger_addr):08X}',
             ),
         )
         link.ensure_xcp_enabled(reporter=reporter)
         sram_counter_after = _mrr_reset_cp_counter_via_ks(link, prof, reporter=reporter)
 
-        reporter.step(2, 3, tr("Очистка DTC (UDS 14 FF FF FF)…", "Clearing DTCs (UDS 14 FF FF FF)…"))
+        reporter.step(2, 3, tr("can.mrr.clearing_dtcs_uds_14_ff_ff_ff"))
         with contextlib.suppress(Exception):
             link.request_uds(b"\x10\x03", 0x50, timeout=1.2)
             link.request_uds(b"\x14\xFF\xFF\xFF", 0x54, timeout=2.0)
 
         reset_confirmed = True
         if reset_after:
-            reporter.step(3, 3, tr("Перезагрузка радара (UDS 11 02 KeyOffOnReset)…", "Rebooting radar (UDS 11 02 KeyOffOnReset)…"))
+            reporter.step(3, 3, tr("can.mrr.rebooting_radar_uds_11_02_keyoffonreset"))
             reset_confirmed = _reset_and_wait_mrr(link, reset_subfn=0x02)
             if not reset_confirmed:
                 reporter.warning(
-                    tr(
-                        "Радар не ответил на UDS 10 01 после сброса 11 02.",
-                        "Radar did not respond to UDS 10 01 after 11 02 reset.",
-                    )
+                    tr("can.mrr.radar_did_not_respond_uds_10_01")
                 )
             with contextlib.suppress(Exception):
                 link.request_uds(b"\x10\x03", 0x50, timeout=1.2)
@@ -3404,10 +3382,9 @@ def can_mrr_reset_cp_counter(
         if status_after.get("cp_counter") != 0:
             raise RuntimeError(
                 tr(
-                    f"KS_State_AuthSuccess не сбросил DID 0x03DE: SRAM={sram_counter_after}, "
-                    f"UDS={status_after.get('cp_counter')}. Проверьте состояние KS и повторите операцию.",
-                    f"KS_State_AuthSuccess did not reset DID 0x03DE: SRAM={sram_counter_after}, "
-                    f"UDS={status_after.get('cp_counter')}. Check KS state and retry.",
+                    "can.mrr.ks_state_authsuccess_did_not_reset_did",
+                    sram_counter_after=sram_counter_after,
+                    cp_counter=status_after.get('cp_counter'),
                 )
             )
         dtcs_after: list[dict[str, Any]] | None = None
@@ -3511,6 +3488,9 @@ def can_mrr_read_memory(
         dflash_analysis: dict[str, Any] | None = None
         cflash_analysis: dict[str, Any] | None = None
         cflash_swap_analysis: dict[str, Any] | None = None
+        cflash_swap_rsa_analysis: dict[str, Any] | None = None
+        cflash_swap_rsa_check_analysis: dict[str, Any] | None = None
+        fblv_rsa_analysis: dict[str, Any] | None = None
         cflash_bytes_ref: bytes | None = None
 
         for (name, addr, sz, default_fname), (_, data, calls, burst_sec) in zip(specs, read_results):
@@ -3540,6 +3520,10 @@ def can_mrr_read_memory(
             if name == "dflash0" and len(data) == MRR_DFLASH_SIZE:
                 dflash_analysis = mrr_parse_dflash_fee(data, cflash_or_boot_bytes=cflash_bytes_ref)
                 entry["fee_analysis"] = dflash_analysis
+            if name in ("cflash", "bootloader"):
+                with contextlib.suppress(Exception):
+                    fblv_rsa_analysis = mrr_inspect_fblv_rsa_state(data)
+                    entry["fblv_rsa"] = fblv_rsa_analysis
             if name in ("cflash", "application") and len(data) in (prof["cflash_size"], prof["app_size"]):
                 with contextlib.suppress(Exception):
                     cflash_analysis = mrr_inspect_cflash_cp_state(
@@ -3551,6 +3535,16 @@ def can_mrr_read_memory(
                         data, profile=prof["sw"] if prof.get("verified") else None
                     )
                     entry["swap_state"] = cflash_swap_analysis
+                with contextlib.suppress(Exception):
+                    cflash_swap_rsa_analysis = mrr_inspect_swap_rsa_key(
+                        data, profile=prof["sw"] if prof.get("verified") else None
+                    )
+                    entry["swap_rsa"] = cflash_swap_rsa_analysis
+                with contextlib.suppress(Exception):
+                    cflash_swap_rsa_check_analysis = mrr_inspect_swap_rsa_check(
+                        data, profile=prof["sw"] if prof.get("verified") else None
+                    )
+                    entry["swap_rsa_check"] = cflash_swap_rsa_check_analysis
             regions_report.append(entry)
 
         report_out = {
@@ -3574,6 +3568,9 @@ def can_mrr_read_memory(
             "dflash_fee": dflash_analysis,
             "cflash_cp": cflash_analysis,
             "cflash_swap": cflash_swap_analysis,
+            "cflash_swap_rsa": cflash_swap_rsa_analysis,
+            "cflash_swap_rsa_check": cflash_swap_rsa_check_analysis,
+            "fblv_rsa": fblv_rsa_analysis,
         }
         if dflash_analysis:
             if dflash_analysis.get("ika_hex"):
@@ -3625,7 +3622,7 @@ def _flash_mrr_cp_mode(
     ) as (link, bridged):
         if via_gateway and not bridged:
             raise _err_mrr_flash_requires_fast_can()
-        reporter.step(1, 5, tr("Чтение паспорта и статуса 13 ACC Radar…", "Reading 13 ACC Radar passport & status…"))
+        reporter.step(1, 5, tr("can.mrr.reading_13_acc_radar_passport_status"))
         passport = link.read_passport()
         sup = mrr_support_info(passport, sw_version=sw_profile or "")
         _require_bosch_mrr_platform(passport, sup)
@@ -3635,15 +3632,10 @@ def _flash_mrr_cp_mode(
 
         if not prof.get("verified") or not prof.get("flash_write_supported"):
             raise RuntimeError(
-                tr(
-                    f"Прямая прошивка секторов Code Flash по XCP поддерживается только для проверенных профилей "
-                    f"(0130, 0192, 0194, 0196, 0682, X720, 0771, 0780; обнаружено ПО: {prof['sw']}).",
-                    f"Live XCP Code Flash sector flashing is supported only for verified profiles "
-                    f"(0130, 0192, 0194, 0196, 0682, X720, 0771, 0780; detected SW: {prof['sw']}).",
-                )
+                tr("can.mrr.live_xcp_code_flash_sector_flashing_supported", sw=prof['sw'])
             )
 
-        reporter.step(2, 5, tr("Подключение и разблокировка XCP…", "Connecting and unlocking XCP…"))
+        reporter.step(2, 5, tr("can.mrr.connecting_unlocking_xcp"))
         link.ensure_xcp_enabled(reporter=reporter)
 
         drv_bytes: bytes | None = None
@@ -3664,10 +3656,7 @@ def _flash_mrr_cp_mode(
         else:
             # Read only the affected C90FL sectors directly from the live radar, patch the 7 sites in place!
             reporter.info(
-                tr(
-                    "Чтение целевых секторов Code Flash из радара для патча CP…",
-                    "Reading target Code Flash sectors from radar for in-place CP patching…",
-                )
+                tr("can.mrr.reading_target_code_flash_sectors_radar_place")
             )
             sector_specs = [(f"sec_0x{addr:06X}", addr, sz) for addr, sz in prof["cp_affected_sectors"]]
             sec_reads = link.xcp_read_fast_regions(sector_specs, profile=prof, reporter=reporter)
@@ -3722,10 +3711,7 @@ def _flash_mrr_cp_mode(
         reporter.step(
             3,
             5,
-            tr(
-                "Прошивка модифицированных секторов Code Flash через XCP + DB_99ERASEROUTI…",
-                "Flashing modified Code Flash sectors via XCP + DB_99ERASEROUTI…",
-            ),
+            tr("can.mrr.flashing_modified_code_flash_sectors_via_xcp"),
         )
         flash_result = link.xcp_flash_write_sectors(
             sectors,
@@ -3740,10 +3726,7 @@ def _flash_mrr_cp_mode(
         reporter.step(
             4,
             5,
-            tr(
-                "Сброс счётчика CP (DID 0x03DE -> 0x0000) в DFLASH0 и очистка DTC…",
-                "Resetting CP counter (DID 0x03DE -> 0x0000) in DFLASH0 and clearing DTCs…",
-            ),
+            tr("can.mrr.resetting_cp_counter_did_0x03de_0x0000_dflash0"),
         )
         trigger_addr = prof.get("sram_auth_success_trigger_addr")
         sram_counter_after: int | None = None
@@ -3761,17 +3744,12 @@ def _flash_mrr_cp_mode(
         reporter.step(
             5,
             5,
-            tr("Холодный сброс радара (UDS 11 02) и проверка статуса CP…", "Cold reset of radar (UDS 11 02) & verifying CP status…"),
+            tr("can.mrr.cold_reset_radar_uds_11_02_verifying"),
         )
         reset_ok = _reset_and_wait_mrr(link, reset_subfn=0x02)
         if not reset_ok:
             raise RuntimeError(
-                tr(
-                    "Секторы Code Flash записаны и проверены, но радар не ответил на UDS 10 01 после сброса 11 02. "
-                    "Переподключите питание +12 В на стенде и проверьте связь.",
-                    "Code Flash sectors were programmed and verified, but the radar did not respond to UDS 10 01 "
-                    "after 11 02 reset. Cycle +12 V bench power and verify link.",
-                )
+                tr("can.mrr.code_flash_sectors_were_programmed_verified_but")
             )
         with contextlib.suppress(Exception):
             link.request_uds(b"\x10\x03", 0x50, timeout=1.2)
@@ -3799,12 +3777,9 @@ def _flash_mrr_cp_mode(
         if not restore_stock and trigger_addr and status_after.get("cp_counter") != 0:
             raise RuntimeError(
                 tr(
-                    f"Code Flash записан и проверен, но DID 0x03DE не сброшен "
-                    f"(SRAM={sram_counter_after}, UDS={status_after.get('cp_counter')}). "
-                    "Не повторяйте прошивку секторов: используйте отдельный сброс счётчика CP.",
-                    f"Code Flash was programmed and verified, but DID 0x03DE was not reset "
-                    f"(SRAM={sram_counter_after}, UDS={status_after.get('cp_counter')}). "
-                    "Do not reflash the sectors: use the standalone CP counter reset.",
+                    "can.mrr.code_flash_was_programmed_verified_but_did",
+                    sram_counter_after=sram_counter_after,
+                    cp_counter=status_after.get('cp_counter'),
                 )
             )
         dtcs_after: list[dict[str, Any]] | None = None
@@ -3938,7 +3913,7 @@ def _flash_mrr_swap_mode(
     ) as (link, bridged):
         if via_gateway and not bridged:
             raise _err_mrr_flash_requires_fast_can()
-        reporter.step(1, 5, tr("Чтение паспорта и статуса 13 ACC Radar…", "Reading 13 ACC Radar passport & status…"))
+        reporter.step(1, 5, tr("can.mrr.reading_13_acc_radar_passport_status"))
         passport = link.read_passport()
         sup = mrr_support_info(passport, sw_version=sw_profile or "")
         _require_bosch_mrr_platform(passport, sup)
@@ -3949,12 +3924,7 @@ def _flash_mrr_swap_mode(
 
         if not prof.get("verified") or not prof.get("flash_write_supported") or not swap_cfg:
             raise RuntimeError(
-                tr(
-                    f"Прямая прошивка патча SWaP/FSC в Code Flash по XCP поддерживается только для проверенных профилей "
-                    f"(0130, 0192, 0194, 0196, 0682, X720, 0771, 0780; обнаружено ПО: {prof['sw']}).",
-                    f"Live XCP Code Flash SWaP/FSC sector flashing is supported only for verified profiles "
-                    f"(0130, 0192, 0194, 0196, 0682, X720, 0771, 0780; detected SW: {prof['sw']}).",
-                )
+                tr("can.mrr.live_xcp_code_flash_swap_fsc_sector", sw=prof['sw'])
             )
 
         gen = int(swap_cfg["generation"])
@@ -3965,7 +3935,7 @@ def _flash_mrr_swap_mode(
         if gen == 2 and not restore_stock:
             mrr_build_gen2_swap_group_stub(int(groups[0]), int(groups[1]), int(groups[2]), int(groups[3]))
 
-        reporter.step(2, 5, tr("Подключение и разблокировка XCP…", "Connecting and unlocking XCP…"))
+        reporter.step(2, 5, tr("can.mrr.connecting_unlocking_xcp"))
         link.ensure_xcp_enabled(reporter=reporter)
 
         drv_bytes: bytes | None = None
@@ -3987,10 +3957,7 @@ def _flash_mrr_swap_mode(
             sectors = mrr_extract_swap_affected_sectors(patched_img, profile=prof["sw"])
         else:
             reporter.info(
-                tr(
-                    "Чтение целевого сектора Code Flash из радара для патча SWaP/FSC…",
-                    "Reading target Code Flash sector from radar for in-place SWaP/FSC patching…",
-                )
+                tr("can.mrr.reading_target_code_flash_sector_radar_place")
             )
             sector_specs = [(f"sec_0x{addr:06X}", addr, sz) for addr, sz in prof["swap_affected_sectors"]]
             sec_reads = link.xcp_read_fast_regions(sector_specs, profile=prof, reporter=reporter)
@@ -4033,10 +4000,7 @@ def _flash_mrr_swap_mode(
         reporter.step(
             3,
             5,
-            tr(
-                "Прошивка модифицированного сектора Code Flash через XCP + DB_99ERASEROUTI…",
-                "Flashing modified Code Flash sector via XCP + DB_99ERASEROUTI…",
-            ),
+            tr("can.mrr.flashing_modified_code_flash_sector_via_xcp"),
         )
         flash_result = link.xcp_flash_write_sectors(
             sectors,
@@ -4051,7 +4015,7 @@ def _flash_mrr_swap_mode(
         reporter.step(
             4,
             5,
-            tr("Очистка DTC (UDS 14 FF FF FF)…", "Clearing DTCs (UDS 14 FF FF FF)…"),
+            tr("can.mrr.clearing_dtcs_uds_14_ff_ff_ff"),
         )
         with contextlib.suppress(Exception):
             link.request_uds(b"\x10\x03", 0x50, timeout=1.2)
@@ -4060,17 +4024,12 @@ def _flash_mrr_swap_mode(
         reporter.step(
             5,
             5,
-            tr("Холодный сброс радара (UDS 11 02) и проверка статуса SWaP/FSC…", "Cold reset of radar (UDS 11 02) & verifying SWaP/FSC status…"),
+            tr("can.mrr.cold_reset_radar_uds_11_02_verifying_2"),
         )
         reset_ok = _reset_and_wait_mrr(link, reset_subfn=0x02)
         if not reset_ok:
             raise RuntimeError(
-                tr(
-                    "Сектор Code Flash записан и проверен, но радар не ответил на UDS 10 01 после сброса 11 02. "
-                    "Переподключите питание +12 В на стенде и проверьте связь.",
-                    "Code Flash sector was programmed and verified, but the radar did not respond to UDS 10 01 "
-                    "after 11 02 reset. Cycle +12 V bench power and verify link.",
-                )
+                tr("can.mrr.code_flash_sector_was_programmed_verified_but")
             )
         with contextlib.suppress(Exception):
             link.request_uds(b"\x10\x03", 0x50, timeout=1.2)
@@ -4242,8 +4201,10 @@ def _mrr_require_routine_ok(resp: bytes, routine_id: int, label: str) -> None:
     if resp[4] != 0x00:
         raise RuntimeError(
             tr(
-                f"{label}: загрузчик FBLv вернул код отказа 0x{resp[4]:02X} ({resp.hex()})",
-                f"{label}: FBLv bootloader returned failure code 0x{resp[4]:02X} ({resp.hex()})",
+                "can.mrr.label_fblv_bootloader_returned_failure_code_0x",
+                label=label,
+                resp=f'{resp[4]:02X}',
+                resp_2=resp.hex(),
             )
         )
 
@@ -4307,20 +4268,7 @@ def _warn_if_mrr_bench_dataset_mismatch(
     if not any(d.get("code_int") == 0x201000 and d.get("active") for d in dtcs):
         return
     reporter.warning(
-        tr(
-            "Примечание по DTC B201200 / 0x201000 (Недостоверный блок данных / DATASET_MISMATCH): "
-            "в прошивке Bosch MRR этот флаг сохраняется в DFLASH0 (NvM блок 0x25), если параметрия записывалась "
-            "на столе без CAN-кадров марки/модели авто от шлюза J533 (Systeminfo_01 / Diagnose_01) либо от другой "
-            "модели автомобиля, и скрывается менеджером Dem (EnableCondition 0), пока активна блокировка CP/SWaP. "
-            "После снятия блокировки ранее сохранённый флаг становится видимым. Для очистки перезапишите совместимую "
-            "параметрию на автомобиле или со шлюзом J533 на шине.",
-            "Note on DTC B201200 / 0x201000 (Implausible Data Set / DATASET_MISMATCH): "
-            "in Bosch MRR firmware this flag is persisted in DFLASH0 (NvM block 0x25) whenever a dataset was uploaded "
-            "on a bench without J533 vehicle brand/variant CAN frames (Systeminfo_01 / Diagnose_01) or from another "
-            "vehicle variant, and is masked by AUTOSAR Dem (EnableCondition 0) while CP/SWaP inhibition is active. "
-            "Once that inhibition clears, the pre-existing flag becomes visible. Re-upload a matching dataset in the "
-            "vehicle or with a configured J533 gateway on the bus to clear it.",
-        )
+        tr("can.mrr.note_dtc_b201200_0x201000_implausible_data_set")
     )
 
 
@@ -4348,20 +4296,10 @@ def _enter_mrr_fblv_recovery_session(
     via_native_gw = bool(link.via_gateway and not link.via_bridge)
     if via_native_gw and not fake_bus:
         reporter.warning(
-            tr(
-                "Режим восстановления FBLv запущен через штатную маршрутизацию шлюза J533: задержка ретрансляции "
-                "может не поймать короткое окно загрузчика при циклическом перезапуске радара. Если UDS 10 02 не "
-                "отвечает, подключитесь напрямую к Extended CAN радара (T20 Pin 7 CAN-L / Pin 17 CAN-H).",
-                "FBLv recovery mode is running through native J533 gateway routing: gateway forwarding latency may "
-                "miss a brief cold-boot bootloader window on a boot-looping radar. If UDS 10 02 does not answer, "
-                "connect directly to the radar's Extended CAN bus (T20 Pin 7 CAN-L / Pin 17 CAN-H).",
-            )
+            tr("can.mrr.fblv_recovery_mode_running_through_native_j533")
         )
     reporter.info(
-        tr(
-            "Ожидание загрузчика FBLv (повторяем UDS 10 02) — если радар не отвечает, выключите и снова включите питание +12 В…",
-            "Waiting for FBLv bootloader (polling UDS 10 02) — if the radar does not respond, cycle +12 V power now…",
-        )
+        tr("can.mrr.waiting_fblv_bootloader_polling_uds_10_02")
     )
     deadline = time.monotonic() + eff_timeout
     use_hw_uds = bool(link._should_use_hw_uds() or getattr(link, "_hw_uds", False))
@@ -4382,12 +4320,7 @@ def _enter_mrr_fblv_recovery_session(
             except (*TRANSPORT_ERRORS, UnexpectedUdsResponse):
                 time.sleep(0.01 if fake_bus else 0.05)
         raise TimeoutError(
-            tr(
-                "Загрузчик FBLv радара 13 ACC не ответил на UDS 10 02 в режиме восстановления. "
-                "Проверьте питание +12 В, резистор 120 Ом и подключение к Extended CAN.",
-                "13 ACC Radar FBLv bootloader did not respond to UDS 10 02 in recovery mode. "
-                "Verify +12 V power, 120 Ω termination, and direct Extended CAN wiring.",
-            )
+            tr("can.mrr.13_acc_radar_fblv_bootloader_did_not_2")
         )
 
     poll_interval = 0.005 if fake_bus else (0.035 if via_native_gw else 0.015)
@@ -4443,12 +4376,7 @@ def _enter_mrr_fblv_recovery_session(
                         link.request_uds(b"\x10\x03", 0x50, timeout=2.0)
                     return link.request_uds(b"\x10\x02", 0x50, timeout=min(30.0, max(2.0, deadline - time.monotonic())))
     raise TimeoutError(
-        tr(
-            "Загрузчик FBLv радара 13 ACC не ответил на UDS 10 02 за 30 с в режиме восстановления. "
-            "Проверьте питание +12 В (переподключите питание во время ожидания), резистор 120 Ом и подключение к Extended CAN.",
-            "13 ACC Radar FBLv bootloader did not respond to UDS 10 02 within 30 s in recovery mode. "
-            "Check +12 V power (cycle power while polling), 120 Ω termination, and direct Extended CAN wiring.",
-        )
+        tr("can.mrr.13_acc_radar_fblv_bootloader_did_not")
     )
 
 
@@ -4457,6 +4385,7 @@ def can_mrr_flash_frf(
     frf: MrrFrfImage | Path | bytes,
     *,
     allow_mismatch: bool = False,
+    allow_unsigned: bool = False,
     recovery_mode: bool = False,
     clear_dtcs: bool = True,
     interface: str = "slcan",
@@ -4493,6 +4422,7 @@ def can_mrr_flash_frf(
         "frf": img.summary(),
         "via_gateway": via_gateway,
         "recovery_mode": recovery_mode,
+        "allow_unsigned": allow_unsigned,
         "complete": False,
         "session_dir": str(session_dir) if session_dir is not None else None,
     }
@@ -4514,8 +4444,11 @@ def can_mrr_flash_frf(
                 1,
                 6,
                 tr(
-                    f"Проверка совместимости {img.kind} ({img.part_number} · {img.sw_version} · {img.mcu})…",
-                    f"Verifying {img.kind} compatibility ({img.part_number} · {img.sw_version} · {img.mcu})…",
+                    "can.mrr.verifying_kind_compatibility_part_number_sw_version",
+                    kind=img.kind,
+                    part_number=img.part_number,
+                    sw_version=img.sw_version,
+                    mcu=img.mcu,
                 ),
             )
             passport_before: dict[str, Any] = {}
@@ -4528,29 +4461,31 @@ def can_mrr_flash_frf(
             except Exception as exc:  # noqa: BLE001
                 if not recovery_mode:
                     raise RuntimeError(
-                        tr(
-                            f"Не удалось прочитать паспорт радара ({exc}). Если радар уже в загрузчике FBLv, "
-                            "включите «Режим восстановления из загрузчика (FBLv)».",
-                            f"Could not read radar passport ({exc}). If the radar is already stuck in FBLv bootloader, "
-                            "enable 'Bootloader recovery mode (FBLv)'.",
-                        )
+                        tr("can.mrr.could_not_read_radar_passport_exc_if", exc=exc)
                     ) from exc
                 reporter.warning(
-                    tr(
-                        f"Паспорт приложения не прочитан ({exc}) — продолжаем в режиме восстановления FBLv.",
-                        f"Application passport unavailable ({exc}) — continuing in FBLv recovery mode.",
-                    )
+                    tr("can.mrr.application_passport_unavailable_exc_continuing", exc=exc)
                 )
             result["passport_before"] = passport_before
 
-            hard_errs, soft_warns = mrr_frf_compatibility(img, passport_before, recovery_mode=recovery_mode)
+            hard_errs, soft_warns = mrr_frf_compatibility(
+                img,
+                passport_before,
+                recovery_mode=recovery_mode,
+                allow_unsigned=allow_unsigned,
+            )
             result["compatibility"] = {"hard_errors": hard_errs, "warnings": soft_warns}
             if hard_errs:
                 raise RuntimeError("; ".join(hard_errs))
-            if soft_warns and not allow_mismatch and not recovery_mode:
+            unsigned_warn_set = {
+                tr("core.mrr.unsigned_driver_allowed_requires_fblv_patch"),
+                tr("core.mrr.unsigned_app_allowed_requires_fblv_patch"),
+            }
+            mismatch_warns = [w for w in soft_warns if not (allow_unsigned and w in unsigned_warn_set)]
+            if mismatch_warns and not allow_mismatch and not recovery_mode:
                 raise RuntimeError(
-                    tr("Предупреждение совместимости (подтвердите кросс-прошивку): ", "Compatibility warning (confirm cross-flash): ")
-                    + "; ".join(soft_warns)
+                    tr("can.mrr.compatibility_warning_confirm_cross_flash")
+                    + "; ".join(mismatch_warns)
                 )
             for w in soft_warns:
                 reporter.warning(w)
@@ -4562,10 +4497,7 @@ def can_mrr_flash_frf(
                 reporter.step(
                     2,
                     6,
-                    tr(
-                        "Вход в сессию программирования FBLv (10 02 → 27 11/12 → 2E F1 5A)…",
-                        "Entering FBLv Programming Session (10 02 → 27 11/12 → 2E F1 5A)…",
-                    ),
+                    tr("can.mrr.entering_fblv_programming_session_10_02_27"),
                 )
                 if recovery_mode:
                     _enter_mrr_fblv_recovery_session(
@@ -4597,10 +4529,7 @@ def can_mrr_flash_frf(
                 reporter.step(
                     3,
                     6,
-                    tr(
-                        "Загрузка flash-драйвера DB_99ERASEROUTI в SRAM (16 КиБ) и проверка RSA…",
-                        "Uploading DB_99ERASEROUTI flash driver into SRAM (16 KiB) & verifying RSA…",
-                    ),
+                    tr("can.mrr.uploading_db_99eraserouti_flash_driver_into_sram"),
                 )
                 result["driver_upload"] = _mrr_upload_fblv_block(
                     link,
@@ -4608,7 +4537,12 @@ def can_mrr_flash_frf(
                     reporter=reporter,
                     progress_label="DB_99ERASEROUTI",
                 )
-                drv_chk = link.request_uds(b"\x31\x01\x02\x02" + img.driver.signature, 0x71, timeout=60.0)
+                drv_sig_for_check = img.driver.signature
+                if allow_unsigned and not img.app.rsa_valid and img.driver.rsa_valid and len(drv_sig_for_check) == 128:
+                    # Probe FBLv RSA bypass BEFORE erasing Application Flash in Step 4: a patched FBLv returns 0
+                    # immediately, whereas a stock FBLv rejects Step 3 CheckMemory without touching Code Flash.
+                    drv_sig_for_check = bytes([drv_sig_for_check[0] ^ 0xFF]) + drv_sig_for_check[1:]
+                drv_chk = link.request_uds(b"\x31\x01\x02\x02" + drv_sig_for_check, 0x71, timeout=60.0)
                 _mrr_require_routine_ok(drv_chk, 0x0202, "DB_99ERASEROUTI CheckMemory")
                 result["driver_check_memory_response"] = drv_chk.hex()
 
@@ -4616,10 +4550,7 @@ def can_mrr_flash_frf(
                 reporter.step(
                     4,
                     6,
-                    tr(
-                        "Стирание Code Flash приложения (31 01 FF 00 01 10) — НЕ ОТКЛЮЧАЙТЕ ПИТАНИЕ!",
-                        "Erasing Code Flash application (31 01 FF 00 01 10) — DO NOT CUT POWER!",
-                    ),
+                    tr("can.mrr.erasing_code_flash_application_31_01_ff"),
                 )
                 reporter.check_cancelled()
                 with reporter.uninterruptible():
@@ -4633,10 +4564,11 @@ def can_mrr_flash_frf(
                         5,
                         6,
                         tr(
-                            f"Запись приложения {img.part_number} {img.sw_version} "
-                            f"({len(img.app.stream) // 1024} КиБ поток → {img.app.uncompressed_size // 1024} КиБ) — НЕ ОТКЛЮЧАЙТЕ ПИТАНИЕ!",
-                            f"Programming application {img.part_number} {img.sw_version} "
-                            f"({len(img.app.stream) // 1024} KiB stream → {img.app.uncompressed_size // 1024} KiB) — DO NOT CUT POWER!",
+                            "can.mrr.programming_application_part_number_sw_version",
+                            part_number=img.part_number,
+                            sw_version=img.sw_version,
+                            stream_count=len(img.app.stream) // 1024,
+                            uncompressed_size=img.app.uncompressed_size // 1024,
                         ),
                     )
                     result["application_upload"] = _mrr_upload_fblv_block(
@@ -4660,10 +4592,7 @@ def can_mrr_flash_frf(
                     reporter.step(
                         6,
                         6,
-                        tr(
-                            "Перезагрузка радара (11 01), проверка запуска ПО и опрос статуса…",
-                            "Resetting radar (11 01), verifying application boot & reading status…",
-                        ),
+                        tr("can.mrr.resetting_radar_11_01_verifying_application_boot"),
                     )
                     reset_resp_hex = ""
                     try:
@@ -4694,22 +4623,14 @@ def can_mrr_flash_frf(
             result["reset_confirmed"] = booted
             if not booted:
                 raise RuntimeError(
-                    tr(
-                        "Прошивка принята загрузчиком FBLv (RSA OK), но радар не ответил на 10 01 после сброса 11 01. "
-                        "Переподключите питание +12 В и выполните опрос блока.",
-                        "Firmware was accepted by FBLv (RSA OK), but radar did not respond to 10 01 after 11 01 reset. "
-                        "Cycle +12 V power and re-poll the radar.",
-                    )
+                    tr("can.mrr.firmware_was_accepted_fblv_rsa_ok_but")
                 )
 
             with contextlib.suppress(*TRANSPORT_ERRORS, UdsNegativeResponse, UnexpectedUdsResponse):
                 sess = link.read_did(0xF186, timeout=1.0)
                 if sess == b"\x02":
                     raise RuntimeError(
-                        tr(
-                            "После сброса радар остался в загрузчике FBLv (DID F186 = 0x02).",
-                            "After reset, radar stayed in FBLv bootloader (DID F186 = 0x02).",
-                        )
+                        tr("can.mrr.after_reset_radar_stayed_fblv_bootloader_did")
                     )
 
             if clear_dtcs:
@@ -4742,10 +4663,11 @@ def can_mrr_flash_frf(
             new_sw = passport_after.get("sw_version") or img.sw_version
             reporter.success(
                 tr(
-                    f"{img.kind} прошит успешно: {passport_after.get('part_number') or img.part_number} "
-                    f"(ПО {old_sw} → {new_sw}, RSA-1024 OK, приложение запущено).",
-                    f"{img.kind} flashed successfully: {passport_after.get('part_number') or img.part_number} "
-                    f"(SW {old_sw} → {new_sw}, RSA-1024 OK, application running).",
+                    "can.mrr.kind_flashed_successfully_part_number_sw_old",
+                    kind=img.kind,
+                    part_number=passport_after.get('part_number') or img.part_number,
+                    old_sw=old_sw,
+                    new_sw=new_sw,
                 )
             )
             return result
@@ -4759,3 +4681,527 @@ def can_mrr_flash_frf(
                     json.dumps(result, ensure_ascii=False, indent=2) + "\n",
                     encoding="utf-8",
                 )
+
+
+def can_mrr_patch_fblv_rsa(
+    port: str,
+    *,
+    restore_stock: bool = False,
+    boot_image: bytes | Path | None = None,
+    driver_image: bytes | Path | None = None,
+    force: bool = False,
+    interface: str = "slcan",
+    bus: Any | None = None,
+    via_gateway: bool = False,
+    gateway_bridge: bool = False,
+    gateway_channel: int = 2,
+    sw_profile: str | None = None,
+    session_dir: Path | None = None,
+    log_path: Path | None = None,
+    reporter: OperationReporter = NULL_REPORTER,
+) -> dict[str, Any]:
+    """Disable (or restore) the RSA-1024 signature check inside the live `FBLv` sector (0x00020000..0x0002FFFF)."""
+    with _managed_mrr_session(
+        port,
+        interface=interface,
+        log_path=log_path,
+        bus=bus,
+        via_gateway=via_gateway,
+        gateway_bridge=gateway_bridge,
+        gateway_channel=gateway_channel,
+        needs_raw_extended_can=True,
+        allow_native_gateway_fallback=False,
+        idle_limit=MRR_BRIDGE_FLASH_IDLE_LIMIT,
+        sw_profile=sw_profile,
+        reporter=reporter,
+    ) as (link, bridged):
+        if via_gateway and not bridged:
+            raise _err_mrr_flash_requires_fast_can()
+        reporter.step(1, 5, tr("can.mrr.reading_13_acc_radar_passport_status"))
+        passport = link.read_passport()
+        sup = mrr_support_info(passport, sw_version=sw_profile or "")
+        _require_bosch_mrr_platform(passport, sup)
+        _require_matching_mrr_sw_profile(passport, sw_profile, force=force)
+        prof = mrr_detect_profile(passport, sw_version=sw_profile or "")
+        if not prof.get("verified") or not prof.get("flash_write_supported"):
+            raise RuntimeError(
+                tr("can.mrr.live_xcp_code_flash_swap_fsc_sector", sw=prof["sw"])
+            )
+
+        reporter.step(2, 5, tr("can.mrr.connecting_unlocking_xcp"))
+        link.ensure_xcp_enabled(reporter=reporter)
+
+        drv_bytes: bytes | None = None
+        if isinstance(driver_image, (bytes, bytearray, memoryview)):
+            drv_bytes = bytes(driver_image)
+        elif isinstance(driver_image, Path):
+            drv_bytes = driver_image.read_bytes()
+
+        reporter.info(tr("can.mrr.reading_fblv_sector_radar_place"))
+        sec_reads = link.xcp_read_fast_regions(
+            [("fblv_0x020000", MRR_FBLV_SECTOR_ADDR, MRR_FBLV_SECTOR_SIZE)],
+            profile=prof,
+            reporter=reporter,
+        )
+        _, sec_data, _, _ = sec_reads[0]
+        link.verify_region_checksum(MRR_FBLV_SECTOR_ADDR, sec_data)
+        orig_sectors: dict[int, bytes] = {MRR_FBLV_SECTOR_ADDR: bytes(sec_data)}
+        if session_dir is not None:
+            bkp_dir = Path(session_dir)
+            bkp_dir.mkdir(parents=True, exist_ok=True)
+            (bkp_dir / "backup_sector_0x020000.bin").write_bytes(sec_data)
+
+        if boot_image is not None:
+            raw_img = boot_image.read_bytes() if isinstance(boot_image, Path) else bytes(boot_image)
+            if len(raw_img) in (0x00180000, 0x00200000) and len(raw_img) != int(prof["cflash_size"]):
+                raise ValueError(
+                    f"Provided CFlash size (0x{len(raw_img):X}) does not match target radar {prof['mcu']} (0x{int(prof['cflash_size']):X})"
+                )
+            patched_img, patch_manifest = mrr_patch_fblv_rsa_check(raw_img, restore_stock=restore_stock)
+            if len(patched_img) == MRR_FBLV_SECTOR_SIZE:
+                fblv_sec = patched_img
+            else:
+                fblv_sec = patched_img[MRR_FBLV_SECTOR_ADDR : MRR_FBLV_SECTOR_ADDR + MRR_FBLV_SECTOR_SIZE]
+            if not force:
+                live_info = mrr_inspect_fblv_rsa_state(sec_data)
+                fn_rel = int(live_info["verify_fn_file_offset"])
+                if fblv_sec[:fn_rel] != sec_data[:fn_rel] or fblv_sec[fn_rel + 4 :] != sec_data[fn_rel + 4 :]:
+                    raise ValueError(
+                        "Provided Bootloader/FBLv image differs from the radar's live 0x00020000 sector outside the 4-byte RSA verify prologue (pass force=True to override)"
+                    )
+            sectors = [(MRR_FBLV_SECTOR_ADDR, fblv_sec)]
+        else:
+            patched_sec, patch_manifest = mrr_patch_fblv_rsa_check(sec_data, restore_stock=restore_stock)
+            sectors = [(MRR_FBLV_SECTOR_ADDR, patched_sec)]
+
+        reporter.step(3, 5, tr("can.mrr.flashing_modified_code_flash_sector_via_xcp"))
+        flash_result = link.xcp_flash_write_sectors(
+            sectors,
+            driver_image=drv_bytes,
+            profile=prof,
+            skip_unchanged=not force,
+            backup_dir=Path(session_dir) if session_dir is not None else None,
+            pre_read_sectors=orig_sectors,
+            reporter=reporter,
+        )
+
+        reporter.step(4, 5, tr("can.mrr.clearing_dtcs_uds_14_ff_ff_ff"))
+        with contextlib.suppress(Exception):
+            link.request_uds(b"\x10\x03", 0x50, timeout=1.2)
+            link.request_uds(b"\x14\xFF\xFF\xFF", 0x54, timeout=2.0)
+
+        reporter.step(5, 5, tr("can.mrr.cold_reset_radar_uds_11_02_verifying_2"))
+        reset_ok = _reset_and_wait_mrr(link, reset_subfn=0x02)
+        if not reset_ok:
+            raise RuntimeError(tr("can.mrr.code_flash_sector_was_programmed_verified_but"))
+        with contextlib.suppress(Exception):
+            link.request_uds(b"\x10\x03", 0x50, timeout=1.2)
+            link.request_uds(b"\x14\xFF\xFF\xFF", 0x54, timeout=2.0)
+
+        fblv_after = mrr_inspect_fblv_rsa_state(sectors[0][1])
+        dtcs_after: list[dict[str, Any]] | None = None
+        with contextlib.suppress(Exception):
+            dtcs_after = link.read_dtcs()
+        return {
+            "ecu": "13_MRR",
+            "ecu_kind": "mrr",
+            "profile": prof["sw"],
+            "unit": prof["unit"],
+            "mode": "restore_fblv_rsa_stock" if restore_stock else "disable_fblv_rsa",
+            "via_gateway": via_gateway,
+            "gateway_bridged": bridged,
+            "reset_confirmed": reset_ok,
+            "fblv_rsa": fblv_after,
+            "patch_manifest": patch_manifest,
+            "flash_result": flash_result,
+            "dtcs": dtcs_after,
+            "session_dir": str(session_dir) if session_dir is not None else None,
+        }
+
+
+def can_mrr_patch_swap_rsa_check(
+    port: str,
+    *,
+    restore_stock: bool = False,
+    app_image: bytes | Path | None = None,
+    driver_image: bytes | Path | None = None,
+    force: bool = False,
+    interface: str = "slcan",
+    bus: Any | None = None,
+    via_gateway: bool = False,
+    gateway_bridge: bool = False,
+    gateway_channel: int = 2,
+    sw_profile: str | None = None,
+    session_dir: Path | None = None,
+    log_path: Path | None = None,
+    reporter: OperationReporter = NULL_REPORTER,
+) -> dict[str, Any]:
+    """Disable (or restore) FES SWaP RSA-1024 signature verification in Code Flash on a live 13 ACC Radar."""
+    with _managed_mrr_session(
+        port,
+        interface=interface,
+        log_path=log_path,
+        bus=bus,
+        via_gateway=via_gateway,
+        gateway_bridge=gateway_bridge,
+        gateway_channel=gateway_channel,
+        needs_raw_extended_can=True,
+        allow_native_gateway_fallback=False,
+        idle_limit=MRR_BRIDGE_FLASH_IDLE_LIMIT,
+        sw_profile=sw_profile,
+        reporter=reporter,
+    ) as (link, bridged):
+        if via_gateway and not bridged:
+            raise _err_mrr_flash_requires_fast_can()
+        reporter.step(1, 5, tr("can.mrr.reading_13_acc_radar_passport_status"))
+        passport = link.read_passport()
+        sup = mrr_support_info(passport, sw_version=sw_profile or "")
+        _require_bosch_mrr_platform(passport, sup)
+        _require_matching_mrr_sw_profile(passport, sw_profile, force=force)
+        prof = mrr_detect_profile(passport, sw_version=sw_profile or "")
+        verify_sectors_cfg = prof.get("swap_rsa_verify_affected_sectors") or ()
+        patch_spec = prof.get("swap_rsa_verify_patch")
+        if (
+            not prof.get("verified")
+            or not prof.get("flash_write_supported")
+            or not verify_sectors_cfg
+            or not patch_spec
+        ):
+            raise RuntimeError(
+                tr("can.mrr.live_xcp_code_flash_swap_fsc_sector", sw=prof["sw"])
+            )
+
+        reporter.step(2, 5, tr("can.mrr.connecting_unlocking_xcp"))
+        link.ensure_xcp_enabled(reporter=reporter)
+
+        drv_bytes: bytes | None = None
+        if isinstance(driver_image, (bytes, bytearray, memoryview)):
+            drv_bytes = bytes(driver_image)
+        elif isinstance(driver_image, Path):
+            drv_bytes = driver_image.read_bytes()
+
+        orig_sectors: dict[int, bytes] | None = None
+        if app_image is not None:
+            raw_img = app_image.read_bytes() if isinstance(app_image, Path) else bytes(app_image)
+            patched_img, patch_manifest = mrr_patch_swap_rsa_check(
+                raw_img,
+                restore_stock=restore_stock,
+                profile=prof["sw"],
+            )
+            sectors = mrr_extract_swap_rsa_check_affected_sectors(patched_img, profile=prof["sw"])
+            cflash_swap_rsa_check = mrr_inspect_swap_rsa_check(patched_img, profile=prof["sw"])
+        else:
+            reporter.info(tr("can.mrr.reading_target_code_flash_sector_radar_place"))
+            sector_specs = [(f"sec_0x{addr:06X}", addr, sz) for addr, sz in verify_sectors_cfg]
+            sec_reads = link.xcp_read_fast_regions(sector_specs, profile=prof, reporter=reporter)
+            sec_addr, _sec_sz = verify_sectors_cfg[0]
+            _, sec_data, _, _ = sec_reads[0]
+            link.verify_region_checksum(sec_addr, sec_data)
+            orig_sectors = {sec_addr: bytes(sec_data)}
+            if session_dir is not None:
+                bkp_dir = Path(session_dir)
+                bkp_dir.mkdir(parents=True, exist_ok=True)
+                (bkp_dir / f"backup_sector_0x{sec_addr:06X}.bin").write_bytes(sec_data)
+
+            pa_int, stock_hex, patched_hex = (
+                int(patch_spec[0]),
+                str(patch_spec[1]).lower(),
+                str(patch_spec[2]).lower(),
+            )
+            stock_b = bytes.fromhex(stock_hex)
+            patched_b = bytes.fromhex(patched_hex)
+            rel_off = pa_int - sec_addr
+            if rel_off < 0 or rel_off + len(stock_b) > len(sec_data):
+                raise RuntimeError(
+                    f"SWaP RSA verify patch address 0x{pa_int:08X} lies outside sector 0x{sec_addr:08X} ({len(sec_data)} B)"
+                )
+            before_b = bytes(sec_data[rel_off : rel_off + len(stock_b)])
+            if before_b not in (stock_b, patched_b):
+                raise ValueError(
+                    tr(
+                        "core.mrr.swap_rsa_check_unexpected_bytes",
+                        address=f"0x{pa_int:08X}",
+                        actual=before_b.hex(),
+                        stock=stock_hex,
+                        patched=patched_hex,
+                    )
+                )
+            target_b = stock_b if restore_stock else patched_b
+            sec_buf = bytearray(sec_data)
+            sec_buf[rel_off : rel_off + len(target_b)] = target_b
+            patched_sec = bytes(sec_buf)
+            sectors = [(sec_addr, patched_sec)]
+            state_after = "stock" if restore_stock else "rsa_disabled"
+            patch_manifest = {
+                "unit": prof["unit"],
+                "sw": prof["sw"],
+                "family": prof["family"],
+                "mcu": prof["mcu"],
+                "mode": "restore_swap_rsa_check_stock" if restore_stock else "disable_swap_rsa_check",
+                "physical_address": f"0x{pa_int:08X}",
+                "before_hex": before_b.hex(),
+                "after_hex": target_b.hex(),
+                "changed": before_b != target_b,
+                "changed_bytes": sum(a != b for a, b in zip(before_b, target_b)),
+                "state": state_after,
+            }
+            cflash_swap_rsa_check = {
+                "unit": prof["unit"],
+                "sw": prof["sw"],
+                "family": prof["family"],
+                "mcu": prof["mcu"],
+                "verified": True,
+                "state": state_after,
+                "physical_address": f"0x{pa_int:08X}",
+                "actual_hex": target_b.hex(),
+                "stock_hex": stock_hex,
+                "patched_hex": patched_hex,
+            }
+
+        reporter.step(3, 5, tr("can.mrr.flashing_modified_code_flash_sector_via_xcp"))
+        flash_result = link.xcp_flash_write_sectors(
+            sectors,
+            driver_image=drv_bytes,
+            profile=prof,
+            skip_unchanged=not force,
+            backup_dir=Path(session_dir) if session_dir is not None else None,
+            pre_read_sectors=orig_sectors,
+            reporter=reporter,
+        )
+
+        reporter.step(4, 5, tr("can.mrr.clearing_dtcs_uds_14_ff_ff_ff"))
+        with contextlib.suppress(Exception):
+            link.request_uds(b"\x10\x03", 0x50, timeout=1.2)
+            link.request_uds(b"\x14\xFF\xFF\xFF", 0x54, timeout=2.0)
+
+        reporter.step(5, 5, tr("can.mrr.cold_reset_radar_uds_11_02_verifying_2"))
+        reset_ok = _reset_and_wait_mrr(link, reset_subfn=0x02)
+        if not reset_ok:
+            raise RuntimeError(tr("can.mrr.code_flash_sector_was_programmed_verified_but"))
+        with contextlib.suppress(Exception):
+            link.request_uds(b"\x10\x03", 0x50, timeout=1.2)
+            link.request_uds(b"\x14\xFF\xFF\xFF", 0x54, timeout=2.0)
+
+        gen = int((prof.get("swap_config") or {}).get("generation") or (1 if prof.get("mcu") == "MPC5674K" else 2))
+        swap_uds_after: dict[str, Any] | None = None
+        with contextlib.suppress(Exception):
+            coding_raw = bytes.fromhex(str(passport["coding"])) if passport.get("coding") else None
+            swap_uds_after = link.read_swap_status_uds(
+                include_metadata=True,
+                coding_raw=coding_raw,
+                generation=gen,
+            )
+        dtcs_after: list[dict[str, Any]] | None = None
+        with contextlib.suppress(Exception):
+            dtcs_after = link.read_dtcs()
+        return {
+            "ecu": "13_MRR",
+            "ecu_kind": "mrr",
+            "profile": prof["sw"],
+            "unit": prof["unit"],
+            "mode": "restore_swap_rsa_check_stock" if restore_stock else "disable_swap_rsa_check",
+            "via_gateway": via_gateway,
+            "gateway_bridged": bridged,
+            "reset_confirmed": reset_ok,
+            "cflash_swap_rsa_check": cflash_swap_rsa_check,
+            "swap_uds": swap_uds_after,
+            "patch_manifest": patch_manifest,
+            "flash_result": flash_result,
+            "dtcs": dtcs_after,
+            "session_dir": str(session_dir) if session_dir is not None else None,
+        }
+
+
+def can_mrr_set_swap_rsa_key(
+    port: str,
+    *,
+    modulus_128b: bytes | None = None,
+    restore_stock: bool = False,
+    app_image: bytes | Path | None = None,
+    driver_image: bytes | Path | None = None,
+    force: bool = False,
+    interface: str = "slcan",
+    bus: Any | None = None,
+    via_gateway: bool = False,
+    gateway_bridge: bool = False,
+    gateway_channel: int = 2,
+    sw_profile: str | None = None,
+    session_dir: Path | None = None,
+    log_path: Path | None = None,
+    reporter: OperationReporter = NULL_REPORTER,
+) -> dict[str, Any]:
+    """Replace (or restore) the 128-byte SWaP RSA-1024 (e=3) public modulus in Code Flash on a live 13 ACC Radar."""
+    if not restore_stock and modulus_128b is None:
+        raise ValueError("modulus_128b is required when restore_stock is False")
+
+    with _managed_mrr_session(
+        port,
+        interface=interface,
+        log_path=log_path,
+        bus=bus,
+        via_gateway=via_gateway,
+        gateway_bridge=gateway_bridge,
+        gateway_channel=gateway_channel,
+        needs_raw_extended_can=True,
+        allow_native_gateway_fallback=False,
+        idle_limit=MRR_BRIDGE_FLASH_IDLE_LIMIT,
+        sw_profile=sw_profile,
+        reporter=reporter,
+    ) as (link, bridged):
+        if via_gateway and not bridged:
+            raise _err_mrr_flash_requires_fast_can()
+        reporter.step(1, 5, tr("can.mrr.reading_13_acc_radar_passport_status"))
+        passport = link.read_passport()
+        sup = mrr_support_info(passport, sw_version=sw_profile or "")
+        _require_bosch_mrr_platform(passport, sup)
+        _require_matching_mrr_sw_profile(passport, sw_profile, force=force)
+        prof = mrr_detect_profile(passport, sw_version=sw_profile or "")
+        rsa_sectors_cfg = prof.get("swap_rsa_affected_sectors") or ()
+        key_pa = prof.get("swap_rsa_key_pa")
+        stock_hex = prof.get("swap_rsa_stock_modulus_hex")
+        if (
+            not prof.get("verified")
+            or not prof.get("flash_write_supported")
+            or not rsa_sectors_cfg
+            or key_pa is None
+            or not stock_hex
+        ):
+            raise RuntimeError(
+                tr("can.mrr.live_xcp_code_flash_swap_fsc_sector", sw=prof["sw"])
+            )
+
+        target_mod = (
+            bytes.fromhex(str(stock_hex))
+            if restore_stock
+            else bytes(modulus_128b or b"")
+        )
+        if len(target_mod) != 128:
+            raise ValueError(f"RSA-1024 modulus must be 128 bytes, got {len(target_mod)}")
+        if not restore_stock:
+            n_int = int.from_bytes(target_mod, "big")
+            if n_int.bit_length() != 1024 or (n_int & 1) == 0 or n_int % 3 == 0:
+                raise ValueError("Invalid RSA-1024 (e = 3) modulus")
+
+        reporter.step(2, 5, tr("can.mrr.connecting_unlocking_xcp"))
+        link.ensure_xcp_enabled(reporter=reporter)
+
+        drv_bytes: bytes | None = None
+        if isinstance(driver_image, (bytes, bytearray, memoryview)):
+            drv_bytes = bytes(driver_image)
+        elif isinstance(driver_image, Path):
+            drv_bytes = driver_image.read_bytes()
+
+        orig_sectors: dict[int, bytes] | None = None
+        if app_image is not None:
+            raw_img = app_image.read_bytes() if isinstance(app_image, Path) else bytes(app_image)
+            patched_img, patch_manifest = mrr_set_swap_rsa_key(
+                raw_img,
+                None if restore_stock else target_mod,
+                restore_stock=restore_stock,
+                profile=prof["sw"],
+            )
+            sectors = mrr_extract_swap_rsa_affected_sectors(patched_img, profile=prof["sw"])
+            cflash_swap_rsa = mrr_inspect_swap_rsa_key(patched_img, profile=prof["sw"])
+        else:
+            reporter.info(tr("can.mrr.reading_target_code_flash_sector_radar_place"))
+            sector_specs = [(f"sec_0x{addr:06X}", addr, sz) for addr, sz in rsa_sectors_cfg]
+            sec_reads = link.xcp_read_fast_regions(sector_specs, profile=prof, reporter=reporter)
+            sec_addr, sec_sz = rsa_sectors_cfg[0]
+            _, sec_data, _, _ = sec_reads[0]
+            link.verify_region_checksum(sec_addr, sec_data)
+            orig_sectors = {sec_addr: bytes(sec_data)}
+            if session_dir is not None:
+                bkp_dir = Path(session_dir)
+                bkp_dir.mkdir(parents=True, exist_ok=True)
+                (bkp_dir / f"backup_sector_0x{sec_addr:06X}.bin").write_bytes(sec_data)
+
+            pa_int = int(key_pa)
+            rel_off = pa_int - sec_addr
+            if rel_off < 0 or rel_off + 128 > len(sec_data):
+                raise RuntimeError(
+                    f"SWaP RSA modulus address 0x{pa_int:08X} lies outside sector 0x{sec_addr:08X} ({len(sec_data)} B)"
+                )
+            before_mod = bytes(sec_data[rel_off : rel_off + 128])
+            sec_buf = bytearray(sec_data)
+            sec_buf[rel_off : rel_off + 128] = target_mod
+            patched_sec = bytes(sec_buf)
+            sectors = [(sec_addr, patched_sec)]
+            state_after = "stock" if target_mod == bytes.fromhex(str(stock_hex)) else "custom"
+            patch_manifest = {
+                "unit": prof["unit"],
+                "sw": prof["sw"],
+                "family": prof["family"],
+                "mcu": prof["mcu"],
+                "mode": "restore_swap_rsa_stock" if restore_stock else "set_swap_rsa_key",
+                "physical_address": f"0x{pa_int:08X}",
+                "before_modulus_hex": before_mod.hex(),
+                "after_modulus_hex": target_mod.hex(),
+                "changed": before_mod != target_mod,
+                "changed_bytes": sum(a != b for a, b in zip(before_mod, target_mod)),
+                "state": state_after,
+            }
+            cflash_swap_rsa = {
+                "unit": prof["unit"],
+                "sw": prof["sw"],
+                "family": prof["family"],
+                "mcu": prof["mcu"],
+                "verified": True,
+                "state": state_after,
+                "physical_address": f"0x{pa_int:08X}",
+                "modulus_hex": target_mod.hex(),
+                "modulus_prefix_hex": target_mod[:8].hex(),
+                "stock_modulus_hex": str(stock_hex),
+            }
+
+        reporter.step(3, 5, tr("can.mrr.flashing_modified_code_flash_sector_via_xcp"))
+        flash_result = link.xcp_flash_write_sectors(
+            sectors,
+            driver_image=drv_bytes,
+            profile=prof,
+            skip_unchanged=not force,
+            backup_dir=Path(session_dir) if session_dir is not None else None,
+            pre_read_sectors=orig_sectors,
+            reporter=reporter,
+        )
+
+        reporter.step(4, 5, tr("can.mrr.clearing_dtcs_uds_14_ff_ff_ff"))
+        with contextlib.suppress(Exception):
+            link.request_uds(b"\x10\x03", 0x50, timeout=1.2)
+            link.request_uds(b"\x14\xFF\xFF\xFF", 0x54, timeout=2.0)
+
+        reporter.step(5, 5, tr("can.mrr.cold_reset_radar_uds_11_02_verifying_2"))
+        reset_ok = _reset_and_wait_mrr(link, reset_subfn=0x02)
+        if not reset_ok:
+            raise RuntimeError(tr("can.mrr.code_flash_sector_was_programmed_verified_but"))
+        with contextlib.suppress(Exception):
+            link.request_uds(b"\x10\x03", 0x50, timeout=1.2)
+            link.request_uds(b"\x14\xFF\xFF\xFF", 0x54, timeout=2.0)
+
+        gen = int((prof.get("swap_config") or {}).get("generation") or (1 if prof.get("mcu") == "MPC5674K" else 2))
+        swap_uds_after: dict[str, Any] | None = None
+        with contextlib.suppress(Exception):
+            coding_raw = bytes.fromhex(str(passport["coding"])) if passport.get("coding") else None
+            swap_uds_after = link.read_swap_status_uds(
+                include_metadata=True,
+                coding_raw=coding_raw,
+                generation=gen,
+            )
+        dtcs_after: list[dict[str, Any]] | None = None
+        with contextlib.suppress(Exception):
+            dtcs_after = link.read_dtcs()
+        return {
+            "ecu": "13_MRR",
+            "ecu_kind": "mrr",
+            "profile": prof["sw"],
+            "unit": prof["unit"],
+            "mode": "restore_swap_rsa_stock" if restore_stock else "set_swap_rsa_key",
+            "via_gateway": via_gateway,
+            "gateway_bridged": bridged,
+            "reset_confirmed": reset_ok,
+            "cflash_swap_rsa": cflash_swap_rsa,
+            "swap_uds": swap_uds_after,
+            "patch_manifest": patch_manifest,
+            "flash_result": flash_result,
+            "dtcs": dtcs_after,
+            "session_dir": str(session_dir) if session_dir is not None else None,
+        }

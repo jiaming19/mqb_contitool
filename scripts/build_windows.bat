@@ -29,7 +29,7 @@ echo.
 if not exist "%ROOT%\scripts\build_release.py" goto :root_missing
 if not exist "%ROOT%\requirements-dev.txt" goto :root_missing
 if not exist "%ROOT%\dpdu\VW_PDUAPI_27.2\PDUAPI_VW.dll" goto :dpdu_missing
-if not exist "%ROOT%\src\contitool\i18n_cn.json" goto :i18n_missing
+if not exist "%ROOT%\src\contitool\locales\zh.json" goto :i18n_missing
 if not exist "%BOOT%" goto :boot_missing
 
 call :find_python
@@ -238,8 +238,8 @@ call :hold
 exit /b 1
 
 :i18n_missing
-echo src\contitool\i18n_cn.json is missing.
-echo The Windows package ships this Chinese catalog next to the program.
+echo src\contitool\locales\zh.json is missing.
+echo The Windows package bundles the locale catalogs from src\contitool\locales.
 call :hold
 exit /b 1
 

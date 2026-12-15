@@ -263,6 +263,7 @@ class FakeBcmBus:
             did = int.from_bytes(pdu[1:3], "big")
             pn_map = {
                 "ea_0511": b"5Q0937084EA ",
+                "dg_0312": b"5Q0937084DH ",
                 "dd_0273": b"5Q0937084DD ",
                 "bq_0212": b"5Q0937084BQ ",
                 "bl_0175": b"5Q0937084BL ",
@@ -271,6 +272,7 @@ class FakeBcmBus:
             }
             sw_map = {
                 "ea_0511": b"0511",
+                "dg_0312": b"0312",
                 "dd_0273": b"0273",
                 "bq_0212": b"0212",
                 "bl_0175": b"0175",
@@ -940,7 +942,7 @@ def test_bcm_ffb_zero_counter_and_serial_nvm_mapping() -> None:
 
 
 def test_gui_direct_bcm_flow_skips_topology_and_confirms_before_ika_gfa_read(tmp_path: Path, monkeypatch) -> None:
-    from PySide6.QtCore import QEventLoop, QTimer
+    from PySide6.QtCore import QEventLoop, Qt, QTimer
     from PySide6.QtWidgets import QLabel
 
     from contitool.can.bcm import can_bcm_read_all as real_read_all, can_bcm_read_keys as real_read_keys
@@ -1034,9 +1036,15 @@ def test_gui_direct_bcm_flow_skips_topology_and_confirms_before_ika_gfa_read(tmp
     monkeypatch.setattr(bcm_screen_mod, "run_dialog", lambda _dlg: True)
     loop2 = QEventLoop()
     win.runner.operation_finished.connect(lambda *_: loop2.quit())
-    QTimer.singleShot(4000, loop2.quit)
+    # A coarse timer can fire 200 ms early, while the simulated worker is still running.
+    deadline = QTimer(loop2)
+    deadline.setTimerType(Qt.TimerType.PreciseTimer)
+    deadline.setSingleShot(True)
+    deadline.timeout.connect(loop2.quit)
+    deadline.start(4000)
     win.bcm_screen.action_read_keys()
     loop2.exec()
+    deadline.stop()
     for _ in range(10):
         app.processEvents()
 
@@ -2159,4 +2167,449 @@ def test_issue_169_end_to_end_s_0112_job3_key_read(tmp_path: Path) -> None:
     assert bus.ffb_serials[1] == bytes.fromhex("532B3512")
     assert bus.ffb_counters[1] == (2048).to_bytes(4, "big")
     assert (tmp_path / "bcm_s_0112" / "bcm_keys.json").is_file()
+
+
+def test_issue_164_end_to_end_dg_0312_job3_key_read_and_cli_profile(tmp_path: Path) -> None:
+    """#164 / PR #315: 09 BCM 5Q0937084DG/DH SW 0312 (`dg_0312`) profile invariants, CLI `--profile`, and Job 3 read."""
+    from contitool.cli.main import build_arg_parser
+    from contitool.core.bcm import bcm_get_profile
+
+    prof = BCM_PROFILES["dg_0312"]
+    assert int(prof["last_round_key_addr"]) - int(prof["gfa_aes_buf"]) == 0x162
+    assert int(prof["job3_state_addr"]) == int(prof["job_state_base_addr"]) + 3 * 0x11
+    assert int(prof["current_queue_addr"]) - int(prof["queue_base_addr"]) == int(prof["queue_slots"]) * 8
+
+    for alias in ("dg", "dh", "0312", "dg_0312", "5q0937084dg", "5q0937084dh"):
+        got = bcm_get_profile(alias)
+        assert got["id"] == "dg_0312" and got["matched"] is True
+
+    assert bcm_detect_profile({"part_number": "5Q0937084DG", "sw_version": "0312"})["id"] == "dg_0312"
+    assert bcm_detect_profile({"part_number": "5Q0937084DH", "sw_version": "0312"})["id"] == "dg_0312"
+
+    args = build_arg_parser().parse_args(["bcm", "status", "--port", "COM1", "--profile", "dg_0312"])
+    assert args.profile == "dg_0312"
+
+    set_lang("ru")
+    init_ika = bytes.fromhex("2233445566778899aabbccddeeff0011")
+    init_gfa = bytes.fromhex("99887766554433221100ffeeddccbbaa")
+    orig_k_ffb = bytes.fromhex("deadbeef0123456789abcdefcafebabe")
+
+    bus = FakeBcmBus(profile_id="dg_0312", ika=init_ika, gfa=init_gfa, freq_code=0x02)
+    bus.k_ffb = orig_k_ffb
+    bus.ffb_serials[1] = bytes.fromhex("A1B2C3D4")
+    bus.ffb_counters[1] = (512).to_bytes(4, "big")
+    bus.ffb_learned_mask = 1 << 1
+    bus.ffb_synced_mask = 1 << 1
+    bus._sync_ffb_ram_mirror()
+
+    res = can_bcm_read_keys(
+        "fake",
+        interface="slcan",
+        output_dir=tmp_path / "bcm_dg_0312",
+        bus=bus,
+    )
+    assert res["profile"]["id"] == "dg_0312"
+    assert res["profile"]["matched"] is True
+    assert res["passport"]["part_number"] == "5Q0937084DH"
+    assert res["passport"]["sw_version"] == "0312"
+    assert res["ika_hex"] == init_ika.hex()
+    assert res["gfa_working_hex"] == init_gfa.hex()
+    assert res["k_ffb_hex"] == orig_k_ffb.hex()
+    assert bus.k_ffb == orig_k_ffb
+    assert (tmp_path / "bcm_dg_0312" / "bcm_keys.json").is_file()
+
+
+def test_bcm_preserve_distinct_ffb_remote_serials_and_cross_freq_eel_6a(tmp_path: Path) -> None:
+    """1) When 09 BCM has distinct learned UHF RF remote Serial IDs (e.g. 7913E013, 7913E024) while 17 Kombi/FPK_E
+          EEL 0x006A has no RF records and EEL 0x0067 has 4 LF immobilizer transponder UIDs (0A046B5F, 0A0358E0,
+          B886FEA2, 09021E1F), both `can_bcm_adapt_ffb_from_cluster` and `BcmScreen` preserve BCM's RF Serial IDs
+          and rolling counters under the cluster's `K_ffb` instead of overwriting them with LF transponder IDs.
+    2) When EEL 0x006A contains CRC-valid UHF remote records encrypted for freq 0x03 (434.42 MHz) and 09 BCM uses
+       freq 0x02 (433.92 MHz), `bcm_extract_cluster_ffb_material` re-encrypts those exact UHF remote records for
+       0x02 (`keys_source == 'eel_0x6a'`) rather than falling back to EEL 0x0067 transponder IDs."""
+    import struct
+    from contitool.can.bcm import can_bcm_adapt_ffb_from_cluster
+    from contitool.core.bcm import bcm_encrypt_ffb_key_record, bcm_merge_cluster_and_bcm_ffb_keys
+    from contitool.core.kombi import EEL_KOMBI_0310_IDS, build_kombi_eel_dflash
+    from contitool.gui.app import create_window
+    from test_kombi_issues import _build_records_for_table
+
+    sl6_key = bytes.fromhex("112233445566778899aabbccddeeff10")
+    sl7_key = bytes.fromhex("2132435465768798a9bacbdcedfe0f10")
+    fd11_id = bytes.fromhex("100000000000000000000000000077")
+    recs = _build_records_for_table(
+        EEL_KOMBI_0310_IDS,
+        vin="WVWZZZAUZGW000001",
+        part_number="5NA920740B  ",
+        sw_version="0310",
+        fd11_id=fd11_id,
+        sl6_key=sl6_key,
+        sl7_key=sl7_key,
+    )
+    # 4 LF immobilizer transponder UIDs in EEL 0x0067 (stored reversed per VAG EEL 0x0067 convention)
+    r67 = bytearray(struct.pack("<H", 39) + (b"\xff" * 37))
+    lf_uids = ("0A046B5F", "0A0358E0", "B886FEA2", "09021E1F")
+    for idx, uid_hex in enumerate(lf_uids):
+        r67[2 + idx * 4 : 6 + idx * 4] = bytes.fromhex(uid_hex)[::-1]
+    r67[0x22] = 4
+    r67[0x23] = 4
+    r67[0x24:0x27] = bytes([0, 0, 3])
+    recs[0x0067] = bytes(r67)
+    # Blank EEL 0x006A (no UHF records in cluster)
+    recs[0x006A] = struct.pack("<H", 121) + (b"\xaa" * 119)
+    kombi_df_no_6a = build_kombi_eel_dflash(recs)
+
+    mat_no_6a = bcm_extract_cluster_ffb_material(kombi_df_no_6a, freq_code=0x02)
+    assert mat_no_6a["keys_source"] == "none"
+    assert mat_no_6a["valid_ffb_keys"] == []
+    assert mat_no_6a["recommended_entries"] == []
+    assert [t["display_id"] for t in mat_no_6a["active_transponders"]] == list(lf_uids)
+
+    # Case 1: BCM has 2 distinct UHF remotes (7913E013, 7913E024) -> preserved by merge, CAN adapt, and GUI!
+    init_ika = bytes.fromhex("000102030405060708090a0b0c0d0e0f")
+    init_gfa = bytes.fromhex(mat_no_6a["gfa_hex"])
+    bus = FakeBcmBus(profile_id="ea_0511", ika=init_ika, gfa=init_gfa, freq_code=0x02)
+    bus.ffb_serials[1] = bytes.fromhex("7913E013")
+    bus.ffb_counters[1] = (1420).to_bytes(4, "big")
+    bus.ffb_serials[2] = bytes.fromhex("7913E024")
+    bus.ffb_counters[2] = (915).to_bytes(4, "big")
+    bus.ffb_learned_mask = (1 << 1) | (1 << 2)
+    bus.ffb_synced_mask = (1 << 1) | (1 << 2)
+    bus._sync_ffb_ram_mirror()
+
+    st_before = can_bcm_status("fake", interface="slcan", bus=bus)
+    merged, origin = bcm_merge_cluster_and_bcm_ffb_keys(
+        mat_no_6a,
+        st_before["status"]["ffb_slots"],
+        freq_code=0x02,
+    )
+    assert origin == "bcm_preserved"
+    assert [(m["slot_number"], m["display_id"], m["rolling_counter"]) for m in merged] == [
+        (1, "7913E013", 1420),
+        (2, "7913E024", 915),
+    ]
+
+    # Check GUI BcmScreen draft preservation when status is loaded first and cluster material is applied
+    app, win = create_window()
+    try:
+        scr = win.bcm_screen
+        scr.open_from_discovered(None)
+        scr._on_status_read(st_before)
+        scr._apply_cluster_material_to_drafts(mat_no_6a)
+        assert scr._draft_ffb_rows[0]["serial"] == "7913E013"
+        assert scr._draft_ffb_rows[0]["counter"] == 1420
+        assert scr._draft_ffb_rows[0]["enabled"] is True
+        assert scr._draft_ffb_rows[1]["serial"] == "7913E024"
+        assert scr._draft_ffb_rows[1]["counter"] == 915
+        assert scr._draft_ffb_rows[1]["enabled"] is True
+        assert scr._draft_ffb_rows[2]["enabled"] is False
+        assert scr._draft_ffb_rows[3]["enabled"] is False
+    finally:
+        win.close()
+
+    # Check live CAN `can_bcm_adapt_ffb_from_cluster` updates K_ffb while keeping 7913E013 & 7913E024!
+    adapt_res = can_bcm_adapt_ffb_from_cluster(
+        "fake",
+        fpke_dflash=kombi_df_no_6a,
+        sync_bcm_gfa_to_cluster=False,
+        interface="slcan",
+        bus=bus,
+        session_dir=tmp_path / "bcm_preserve_remotes",
+    )
+    assert adapt_res["k_ffb_hex"] == mat_no_6a["k_ffb_hex"]
+    assert bus.k_ffb == bytes.fromhex(mat_no_6a["k_ffb_hex"])
+    pop_after = [s for s in adapt_res["status_after"]["ffb_slots"] if s["populated"]]
+    assert [(s["slot"], s["display_id"], s["rolling_counter"]) for s in pop_after] == [
+        (1, "7913E013", 1420),
+        (2, "7913E024", 915),
+    ]
+
+    # Case 2: EEL 0x006A has CRC-valid 17-byte UHF remote records (key_num + 16B AES) encrypted for freq 0x03, extracted for BCM freq 0x02
+    k_ffb_bytes = bytes.fromhex(mat_no_6a["k_ffb_hex"])
+    r6a = bytearray(struct.pack("<H", 121) + (b"\xaa" * 119))
+    r6a[2:19] = b"\x01" + bcm_encrypt_ffb_key_record(k_ffb_bytes, bytes.fromhex("88112233")[::-1], freq_code=0x03)
+    r6a[19:36] = b"\x02" + bcm_encrypt_ffb_key_record(k_ffb_bytes, bytes.fromhex("88445566")[::-1], freq_code=0x03)
+    recs_with_6a = dict(recs)
+    recs_with_6a[0x006A] = bytes(r6a)
+    kombi_df_with_6a = build_kombi_eel_dflash(recs_with_6a)
+
+    mat_cross_freq = bcm_extract_cluster_ffb_material(kombi_df_with_6a, freq_code=0x02)
+    assert mat_cross_freq["keys_source"] == "eel_0x6a"
+    assert mat_cross_freq["raw_6a_matches_freq"] is False
+    assert [k["display_id"] for k in mat_cross_freq["valid_ffb_keys"]] == ["88112233", "88445566"]
+    for k_rec in mat_cross_freq["valid_ffb_keys"]:
+        dec = bcm_parse_ffb_key_plaintext(bcm_aes128_ecb_decrypt(k_ffb_bytes, bytes.fromhex(k_rec["cipher_hex"])))
+        assert dec["crc_ok"] is True
+        assert dec["freq_code"] == 0x02
+
+
+def test_issue_355_real_vehicle_ffb_c16_additive_merge_and_no_lf_fallback(tmp_path: Path) -> None:
+    """Regression test for GitHub Issue #355 (5F0920750E -> 5F0920790A + 5Q0937084DD):
+    1) Verifies the true ROM C16 constant (`5837cfd1731411120286804d2facaffe` at FPK_E 0x00197720 / Kombi 0x0020BD50)
+       decrypts all 3 real vehicle EEL 0x006A records with valid CRC-32 (`204D16DA`, `039D654A`, `A5B5D4CE`).
+    2) Verifies Additive Mode 5 partial EEL 0x006A queue (`orig_key_number = 3, 4`, `queue_count = 2`, `learned_keys = 4`)
+       merges existing 09 BCM UHF remotes (`7913E013`, `7913E024`) with newly queued EEL 0x006A UHF remotes (`039D654A`,
+       `A5B5D4CE`) and preserves their `flags_hex` (`060000`).
+    3) Verifies bogus EEL 0x0067 LF transponder UIDs (`0A046B5F`, `0A0358E0`, `B886FEA2`, `09021E1F`) are stripped from
+       previously-polluted BCM slots and NEVER synthesized when EEL 0x006A is blank, and stale deleted EEL 0x006A keys
+       (`queue_count == 0`, `orig_key_number > learned_keys`) are ignored.
+    4) Verifies `fpke_finish_coil_key_learning` clamps `allowed_keys := learned_keys` in RAM when `2E 02E1 80 01` returns
+       `7F 2E 7F` during early exit from Additive Mode 5."""
+    import struct
+    from contitool.can.bcm import can_bcm_adapt_ffb_from_cluster
+    from contitool.can.fpke import (
+        FPKE_83A_RAM_EEL67_ADDR,
+        FPKE_83A_RAM_EEL68_ADDR,
+        FpkeCanLink,
+        UdsNegativeResponse,
+        fpke_finish_coil_key_learning,
+    )
+    from contitool.core.bcm import bcm_merge_cluster_and_bcm_ffb_keys
+    from contitool.core.fpke import FPKE_FFB_C16
+    from contitool.core.kombi import EEL_KOMBI_0310_IDS, build_kombi_eel_dflash
+    from contitool.gui.app import create_window
+    from test_fpke import FakeFpkeBus
+    from test_kombi_issues import _build_records_for_table
+
+    # 1. Exact hardware cryptographic vectors from Issue #355
+    assert FPKE_FFB_C16 == bytes.fromhex("5837cfd1731411120286804d2facaffe")
+    assert BCM_FFB_C16 == FPKE_FFB_C16
+    kc_real = bytes.fromhex("9f97b4750592cbefbe47f55f89591f3e")
+    gfa_real = bytes.fromhex("13242b0e32142af9f694ed443dc93b62")
+    k_ffb_real = bcm_derive_k_ffb(kc_real)
+    assert k_ffb_real.hex() == "7175fc4ffe2ecf7451fab77d96bbeacf"
+
+    real_6a_vectors = [
+        ("b1769f62962e0fd060b4ef40f0843719", "204D16DA", 1605, 0x03, "050000"),
+        ("21ba97ac70892271211a457216730f60", "039D654A", 3623, 0x03, "060000"),
+        ("c04b9c26cb85c5856731d48d637dbb0e", "A5B5D4CE", 3623, 0x03, "060000"),
+    ]
+    for ct_hex, exp_disp, exp_cnt, exp_freq, exp_flags in real_6a_vectors:
+        plain = bcm_aes128_ecb_decrypt(k_ffb_real, bytes.fromhex(ct_hex))
+        parsed = bcm_parse_ffb_key_plaintext(plain)
+        assert parsed["crc_ok"] is True
+        assert parsed["display_id"] == exp_disp
+        assert parsed["rolling_counter"] == exp_cnt
+        assert parsed["freq_code"] == exp_freq
+        assert parsed["flags_hex"] == exp_flags
+
+    # 2. Original 5F0920750E (SW 0310): learned_keys=2, queue_count=0, stale deleted key #3 (204D16DA) in EEL 0x006A
+    sl6_key = bytes.fromhex("112233445566778899aabbccddeeff10")
+    sl7_key = bytes.fromhex("2132435465768798a9bacbdcedfe0f10")
+    fd11_id = bytes.fromhex("100000000000000000000000000077")
+    recs_orig = _build_records_for_table(
+        EEL_KOMBI_0310_IDS,
+        vin="VSSZZZ5FZJR135555",
+        part_number="5F0920750E  ",
+        sw_version="0310",
+        fd11_id=fd11_id,
+        sl6_key=sl6_key,
+        sl7_key=sl7_key,
+    )
+    r68_orig = bytearray(recs_orig[0x0068])
+    r68_orig[0x28:0x38] = kc_real
+    recs_orig[0x0068] = bytes(r68_orig)
+    r6b_orig = bytearray(recs_orig[0x006B])
+    r6b_orig[0x12:0x22] = gfa_real
+    recs_orig[0x006B] = bytes(r6b_orig)
+
+    lf_uids = ("0A046B5F", "0A0358E0", "B886FEA2", "09021E1F")
+    r67_orig = bytearray(struct.pack("<H", 39) + (b"\xff" * 37))
+    for idx, uid_hex in enumerate(lf_uids[:2]):
+        r67_orig[2 + idx * 4 : 6 + idx * 4] = bytes.fromhex(uid_hex)[::-1]
+    r67_orig[0x22] = 2  # allowed_keys = 2
+    r67_orig[0x23] = 2  # learned_keys = 2
+    r67_orig[0x24:0x27] = bytes([0, 0, 0x0F])  # queue_count = 0
+    recs_orig[0x0067] = bytes(r67_orig)
+
+    r6a_stale = bytearray(struct.pack("<H", 121) + (b"\xaa" * 119))
+    r6a_stale[2:19] = b"\x03" + bytes.fromhex("b1769f62962e0fd060b4ef40f0843719")
+    recs_orig[0x006A] = bytes(r6a_stale)
+    df_orig_750e = build_kombi_eel_dflash(recs_orig)
+
+    mat_orig = bcm_extract_cluster_ffb_material(df_orig_750e, freq_code=0x03)
+    assert mat_orig["keys_source"] == "none"
+    assert mat_orig["valid_ffb_keys"] == []
+
+    # 3. Retrofitted 5F0920790A: Additive Mode 5 learned keys #3 & #4 (learned_keys=4, queue_count=2)
+    recs_790a = dict(recs_orig)
+    r67_4k = bytearray(struct.pack("<H", 39) + (b"\xff" * 37))
+    for idx, uid_hex in enumerate(lf_uids):
+        r67_4k[2 + idx * 4 : 6 + idx * 4] = bytes.fromhex(uid_hex)[::-1]
+    r67_4k[0x22] = 4
+    r67_4k[0x23] = 4
+    r67_4k[0x24:0x27] = bytes([2, 0, 0x8F])  # queue_count = 2
+    recs_790a[0x0067] = bytes(r67_4k)
+
+    r6a_790a = bytearray(struct.pack("<H", 121) + (b"\xaa" * 119))
+    r6a_790a[2:19] = b"\x03" + bytes.fromhex("21ba97ac70892271211a457216730f60")
+    r6a_790a[19:36] = b"\x04" + bytes.fromhex("c04b9c26cb85c5856731d48d637dbb0e")
+    recs_790a[0x006A] = bytes(r6a_790a)
+    df_790a = build_kombi_eel_dflash(recs_790a)
+
+    mat_790a = bcm_extract_cluster_ffb_material(df_790a, freq_code=0x03)
+    assert mat_790a["keys_source"] == "eel_0x6a"
+    assert mat_790a["k_ffb_hex"] == "7175fc4ffe2ecf7451fab77d96bbeacf"
+    assert [(k["orig_key_number"], k["display_id"], k["rolling_counter"], k["flags_hex"]) for k in mat_790a["valid_ffb_keys"]] == [
+        (3, "039D654A", 3623, "060000"),
+        (4, "A5B5D4CE", 3623, "060000"),
+    ]
+
+    # Live 09 BCM with original working keys #1 (7913E013) & #2 (7913E024) -> merges all 4 real UHF remotes!
+    init_ika = bytes.fromhex("973a112233445566778899aabbccddee")
+    bus = FakeBcmBus(profile_id="dd_0273", ika=init_ika, gfa=gfa_real, freq_code=0x03)
+    bus.ffb_serials[1] = bytes.fromhex("7913E013")
+    bus.ffb_counters[1] = (573282).to_bytes(4, "big")
+    bus.ffb_serials[2] = bytes.fromhex("7913E024")
+    bus.ffb_counters[2] = (58113).to_bytes(4, "big")
+    bus.ffb_learned_mask = (1 << 1) | (1 << 2)
+    bus.ffb_synced_mask = (1 << 1) | (1 << 2)
+    bus._sync_ffb_ram_mirror()
+
+    st_working = can_bcm_status("fake", interface="slcan", bus=bus)
+    merged_4, origin_4 = bcm_merge_cluster_and_bcm_ffb_keys(
+        mat_790a,
+        st_working["status"]["ffb_slots"],
+        freq_code=0x03,
+    )
+    assert origin_4 == "cluster_6a_plus_bcm"
+    assert [(m["slot_number"], m["display_id"], m["rolling_counter"], m["flags_hex"]) for m in merged_4] == [
+        (1, "7913E013", 573282, "000000"),
+        (2, "7913E024", 58113, "000000"),
+        (3, "039D654A", 3623, "060000"),
+        (4, "A5B5D4CE", 3623, "060000"),
+    ]
+
+    # GUI BcmScreen populates all 4 merged UHF remotes with proper source badges
+    app, win = create_window()
+    try:
+        scr = win.bcm_screen
+        scr.open_from_discovered(None)
+        scr._on_status_read(st_working)
+        scr._apply_cluster_material_to_drafts(mat_790a)
+        assert [(r["enabled"], r["serial"], r["counter"], r["source"]) for r in scr._draft_ffb_rows[:5]] == [
+            (True, "7913E013", 573282, "bcm"),
+            (True, "7913E024", 58113, "bcm"),
+            (True, "039D654A", 3623, "cluster"),
+            (True, "A5B5D4CE", 3623, "cluster"),
+            (False, "", 0, "manual"),
+        ]
+    finally:
+        win.close()
+
+    # Live CAN adaptation writes all 4 UHF remotes under true K_ffb
+    adapt_res = can_bcm_adapt_ffb_from_cluster(
+        "fake",
+        fpke_dflash=df_790a,
+        sync_bcm_gfa_to_cluster=False,
+        interface="slcan",
+        bus=bus,
+        session_dir=tmp_path / "issue355_additive_merge",
+    )
+    assert adapt_res["k_ffb_hex"] == "7175fc4ffe2ecf7451fab77d96bbeacf"
+    assert bus.k_ffb == k_ffb_real
+    pop_after = [s for s in adapt_res["status_after"]["ffb_slots"] if s["populated"]]
+    assert [(s["slot"], s["display_id"], s["rolling_counter"]) for s in pop_after] == [
+        (1, "7913E013", 573282),
+        (2, "7913E024", 58113),
+        (3, "039D654A", 3623),
+        (4, "A5B5D4CE", 3623),
+    ]
+
+    # 4. Polluted BCM containing bogus EEL 0x0067 LF transponder UIDs:
+    #    - With EEL 0x006A present, bogus LF UIDs are filtered out and ONLY real UHF remotes (039D654A, A5B5D4CE) remain.
+    #    - With EEL 0x006A empty, merge returns ([], "none") and CAN adapt refuses to write LF UIDs.
+    bus_polluted = FakeBcmBus(profile_id="dd_0273", ika=init_ika, gfa=gfa_real, freq_code=0x03)
+    for idx, uid_hex in enumerate(lf_uids, start=1):
+        bus_polluted.ffb_serials[idx] = bytes.fromhex(uid_hex)
+        bus_polluted.ffb_counters[idx] = (0).to_bytes(4, "big")
+    bus_polluted.ffb_learned_mask = 0x1E
+    bus_polluted.ffb_synced_mask = 0x00
+    bus_polluted._sync_ffb_ram_mirror()
+    st_polluted = can_bcm_status("fake", interface="slcan", bus=bus_polluted)
+
+    cleaned_6a, cleaned_origin = bcm_merge_cluster_and_bcm_ffb_keys(
+        mat_790a,
+        st_polluted["status"]["ffb_slots"],
+        freq_code=0x03,
+    )
+    assert cleaned_origin == "cluster_6a"
+    assert [m["display_id"] for m in cleaned_6a] == ["039D654A", "A5B5D4CE"]
+
+    recs_790a_no_6a = dict(recs_790a)
+    recs_790a_no_6a[0x006A] = struct.pack("<H", 121) + (b"\xaa" * 119)
+    df_790a_no_6a = build_kombi_eel_dflash(recs_790a_no_6a)
+    mat_790a_no_6a = bcm_extract_cluster_ffb_material(df_790a_no_6a, freq_code=0x03)
+
+    empty_merged, empty_origin = bcm_merge_cluster_and_bcm_ffb_keys(
+        mat_790a_no_6a,
+        st_polluted["status"]["ffb_slots"],
+        freq_code=0x03,
+    )
+    assert empty_origin == "none"
+    assert empty_merged == []
+
+    set_lang("en")
+    other_gfa = bytes.fromhex("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+    bus_polluted.gfa = other_gfa
+    with pytest.raises(RuntimeError, match="0A046B5F") as exc_no_uhf:
+        can_bcm_adapt_ffb_from_cluster(
+            "fake",
+            fpke_dflash=df_790a_no_6a,
+            sync_bcm_gfa_to_cluster=True,
+            current_bcm_ika=init_ika.hex(),
+            interface="slcan",
+            bus=bus_polluted,
+            session_dir=tmp_path / "issue355_refuse_lf",
+        )
+    assert "LF immobilizer" in str(exc_no_uhf.value)
+    assert bus_polluted.gfa == other_gfa  # failed fast before mutating BCM GFA
+
+    # 5. `fpke_finish_coil_key_learning` early finish from Additive Mode 5 when learned_keys (4) < allowed_keys (5) -> 7F 2E 7F
+    class StrictFinishFpkeBus(FakeFpkeBus):
+        def __init__(self) -> None:
+            super().__init__()
+            self.vendor_level = 8
+            r67_ram = bytearray(b"\xff" * 37)
+            for idx, uid_hex in enumerate(lf_uids):
+                r67_ram[idx * 4 : (idx + 1) * 4] = bytes.fromhex(uid_hex)[::-1]
+            r67_ram[0x20] = 5  # allowed = 5
+            r67_ram[0x21] = 4  # learned = 4
+            self.ram[FPKE_83A_RAM_EEL67_ADDR] = bytes(r67_ram)
+            self.ram[FPKE_83A_RAM_EEL68_ADDR + 0x42] = bytes([0x01, 0, 0, 0, 0, 0, 0, 0x05, 0x01, 0x00])
+            self.mode_fam = 3
+            self.allowed_cnt = 5
+            self._sync_poll()
+
+        def _sync_poll(self) -> None:
+            self.ident_map[0x02E4] = bytes.fromhex(lf_uids[0])
+            rem = max(0, self.allowed_cnt - len(lf_uids))
+            self.ident_map[0x02ED] = bytes([self.mode_fam, 0x01, 0x03, 0x4C, len(lf_uids), 0x00, rem, 0x00, 0x00, 0x00])
+            for idx, uid_hex in enumerate(lf_uids):
+                self.ident_map[0x02E5 + idx] = bytes.fromhex(uid_hex)
+            self.ident_map[0x02FA] = b"\x01\x33\xea\x91\xd3"
+
+        def _handle_uds(self, req: bytes) -> None:
+            if req[:3] == b"\x2e\x02\xe1" and len(req) >= 7 and req[5] == 0x80:
+                cur_r67 = self.ram[FPKE_83A_RAM_EEL67_ADDR]
+                if cur_r67[0x20] != (cur_r67[0x21] & 0x0F):
+                    self._push_uds_reply(b"\x7f\x2e\x7f")
+                    return
+                self.mode_fam = 2
+                self.allowed_cnt = cur_r67[0x20]
+                self._sync_poll()
+                self._push_uds_reply(b"\x6e\x02\xe1")
+                return
+            super()._handle_uds(req)
+
+    fpke_bus = StrictFinishFpkeBus()
+    with FpkeCanLink("fake", bus=fpke_bus) as link:
+        link.level8_active = True
+        fin_res = fpke_finish_coil_key_learning(link, sync_channel3=True)
+        assert fin_res["ok"] is True
+        assert fin_res["promoted_mode2"] is True
+        assert fin_res["used_fallback_80_00"] is False
+        assert fpke_bus.ram[FPKE_83A_RAM_EEL67_ADDR][0x20] == 4
+
+
 

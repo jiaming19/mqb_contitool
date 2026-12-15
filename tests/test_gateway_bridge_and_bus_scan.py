@@ -288,13 +288,21 @@ def test_fpke_memory_pages_check_the_selected_adapter_and_the_gateway_separately
     assert blocker("slcan", True, gateway_bridge=False) == "gateway"  # SLCAN is fine, the gateway is not
 
 
-# sha256 of the hardware-verified bridge applet per target channel: the burst variant must never change these
+# sha256 of the hardware-verified bridge applet per target channel (`full_port_init=False` default & `full_port_init=True`)
 VERIFIED_BRIDGE_APPLETS = {
-    0: "7c91629dc4ecc693dbb2fe39a1addc640d32278e7ae89197667eed3e3ff2552d",
-    1: "877112c89ca508f750c1ab4b5577af507f9c1790268bcd51dfc325c8ddc1cf93",
-    2: "9389317d325b00e02040af1d5a41babadbb25efa39a822ffd0bc8745ce83c41d",
-    4: "7ee7401632a8560167a7c26788d329dc1ba0ed0e3e0cd15e11274ffe014faa00",
-    5: "501eb5c29b7e3a5336c0c2f99efa712c63ae0f3d21c54ec22f271259d52a10f7",
+    0: "4cad9a0d2aaebba360e308955f0a0b6e5e608acfad581f9671cb6b15b256270c",
+    1: "e51e8323bc9abf975c53916cefa69ca1526179ac892be3e7db641cf10b51ad3c",
+    2: "50b9a805681169d8a4b06ae620faff1880f0bff59b5d698428bdc95efec59c45",
+    4: "384bb3465da086429c68bae8eed8e4ad652ed94a60160b48822c505e0bfeceb7",
+    5: "4fff0ac0329b29dd9db5ce84018ef5c26ab6b55711ff38571ae8f718f5c505b0",
+}
+
+VERIFIED_BRIDGE_APPLETS_FULL_PORTS = {
+    0: "628c3dd628e253f11512aa7c853a76dbec3b6da1c2880c5bf05045265fa51b5b",
+    1: "dcbc90d9410d9b02c15e217d863eb646644219c74d0a84acfe188b4966d4b860",
+    2: "ede4f69080d4ed1591ebd215bb6e88043456961d8658f58e2145b147dbcaf866",
+    4: "70c35fab547f9522e1e9e994f71f2847a25155d7c3652b40760ceb36201b1aae",
+    5: "9a9ee4811a63893eae3e36b1f4f1e4ebabe01774f1560cea5648bce1ec125be4",
 }
 
 
@@ -306,15 +314,22 @@ def test_the_bridge_applet_without_a_burst_stays_byte_identical() -> None:
         blob = build_j533_can_bridge_applet(ch)
         assert len(blob) % 4 == 0
         assert hashlib.sha256(blob).hexdigest() == digest
-        # Every channel applet must program PIS0 (0xFFC14700 = 0x5FEF), PIS1 (0xFFC14704 = 0x0AAA),
-        # P18_3 (DIO 42: PMC18 0xFFC10448, P18 0xFFC10048 |= 0x0008, PM18 0xFFC10348 &= ~0x0008),
-        # and wait ~4-5 ms (10,000 WDT-safe loops) for the transceiver rail + STB pins to settle.
-        for reg_addr in (0xFFC14700, 0xFFC14704, 0xFFC10448, 0xFFC10048, 0xFFC10348):
-            assert struct.pack("<HI", 0x0626, reg_addr) in blob
-        assert struct.pack("<HH", 0x3E80, 0x5FEF) in blob  # ori 0x5FEF, r0, r7 (PIS0)
-        assert struct.pack("<HH", 0x3E80, 0x0AAA) in blob  # ori 0x0AAA, r0, r7 (PIS1)
-        assert struct.pack("<HH", 0x3E87, 0x0008) in blob  # ori 0x0008, r7, r7 (P18_3 = 1)
+        assert struct.pack("<HH", 0x3640, 0xFFC1) in blob  # movhi 0xFFC1, r0, r6 (_PORT_BASE)
+        assert struct.pack("<HHHH", 0x3E80, 0x5FEF, 0x3F66, 0x4700) in blob  # PIS0 = 0x5FEF
+        assert struct.pack("<HHHH", 0x3E80, 0x0AAA, 0x3F66, 0x4704) in blob  # PIS1 = 0x0AAA
         assert struct.pack("<HI", 0x062A, 10_000) in blob  # mov 10000, r10 (WAIT_TRCV_SETTLE)
+        assert struct.pack("<HH", 0xBED7, 0x0009) in blob  # andi 0x0009, r23, r23 (TMTRM | TMTSTS == 0, #305)
+
+    for ch, full_digest in VERIFIED_BRIDGE_APPLETS_FULL_PORTS.items():
+        full_blob = build_j533_can_bridge_applet(ch, full_port_init=True)
+        assert len(full_blob) % 4 == 0
+        assert hashlib.sha256(full_blob).hexdigest() == full_digest
+        # Replays stock Port_Init across Ports 0/1/8/9/11/12/18/20 including P12_0 = CAN2TX (#309 / #315)
+        assert struct.pack("<HHHH", 0x3E80, 0xF7E3, 0x3F66, 0x472C) in full_blob  # PIS11 = 0xF7E3
+        assert struct.pack("<HHH", 0x3A05, 0x3F66, 0x4730) in full_blob  # PIS12 = 0x0005
+        assert struct.pack("<HHH", 0x3A01, 0x3F66, 0x0430) in full_blob  # PMC12 = 0x0001 (P12_0 CAN2TX)
+        assert struct.pack("<HHHH", 0x3E80, 0xFFF8, 0x3F66, 0x0330) in full_blob  # PM12 = 0xFFF8
+        assert struct.pack("<HHH", 0x3A08, 0x3F66, 0x0048) in full_blob  # P18 = 0x0008 (P18_3 = 1)
 
 
 def test_the_burst_table_rides_at_the_end_of_the_applet_as_tmid_plus_data() -> None:

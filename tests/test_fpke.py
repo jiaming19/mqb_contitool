@@ -167,11 +167,19 @@ def build_synthetic_fpke_dflash() -> bytes:
     r69 = bytearray(b"\xff" * EEL_83A_IDS[0x69])
     r69[:2] = struct.pack("<H", len(r69))
 
-    # 0x6A (124 B): Transponder queue
-    r6a = bytearray(b"\xff" * EEL_83A_IDS[0x6A])
+    # 0x6A (124 B): Queued UHF FFB remote key records (2 CRC-valid UHF remotes matching queue_count=2)
+    from contitool.core.bcm import bcm_encrypt_ffb_key_record
+    from contitool.core.fpke import fpke_derive_k_ffb
+
+    synth_k_ffb = fpke_derive_k_ffb(r68[0x28:0x38])
+    r6a = bytearray(b"\xaa" * EEL_83A_IDS[0x6A])
     r6a[:2] = struct.pack("<H", len(r6a))
-    r6a[2] = 1
-    r6a[3:19] = bytes.fromhex("0102030405060708090a0b0c0d0e0f10")
+    r6a[2:19] = b"\x01" + bcm_encrypt_ffb_key_record(
+        synth_k_ffb, bytes.fromhex("79112233")[::-1], rolling_counter=120, freq_code=0x02, flags=b"\x06\x00\x00"
+    )
+    r6a[19:36] = b"\x02" + bcm_encrypt_ffb_key_record(
+        synth_k_ffb, bytes.fromhex("79445566")[::-1], rolling_counter=85, freq_code=0x02, flags=b"\x06\x00\x00"
+    )
 
     # 0x6B (84 B): IKA / CP working key /3 (+0x02..0x12) + CP /1 bank 0..3 (+0x12..0x52)
     r6b = bytearray(b"\xff" * EEL_83A_IDS[0x6B])
@@ -2117,10 +2125,13 @@ def test_fpke_gui_one_click_write_to_ecu_staged_write_bar_and_cli(
         app.processEvents()
 
         def wait_idle() -> None:
-            deadline = time.monotonic() + 5.0
+            # The full mock transfer and verification can take more than five
+            # seconds on a busy runner. Never close the window mid-operation.
+            deadline = time.monotonic() + 15.0
             while win.runner.is_busy and time.monotonic() < deadline:
                 app.processEvents()
                 time.sleep(0.005)
+            assert not win.runner.is_busy, "The mock transfer did not finish in time"
             for _ in range(15):
                 app.processEvents()
                 time.sleep(0.003)
@@ -3793,7 +3804,7 @@ def test_fpke_new_sw_profiles_trimmed_extra_area_bosch_rejection_and_level8_reco
 
     # 6. RC4 regressions (#92, #95, #96, #97, #98, #100, #102) + #130 dedicated 5320 profile:
     # - 83A920800B SW 4192 / 4310 / 4320 -> '4320' (#97); 83A920700D SW 5320 -> '5320' (#130); 17A920790 SW 0620 -> '0640' (#102)
-    assert fpke_detect_sw_profile(f189="4192", f187="83A920800B") == "4320"
+    assert fpke_detect_sw_profile(f189="4192", f187="83A920800B") == "4192"
     assert fpke_detect_sw_profile(f189="4310", f187="83A920800B") == "4320"
     assert fpke_detect_sw_profile(f189="", f187="83A920800B") == "4320"
     assert fpke_detect_sw_profile(f189="5320", f187="83A920700D") == "5320"
@@ -3958,6 +3969,186 @@ def test_fpke_02ee_transponder_status_and_nrc25_diagnostics() -> None:
     with pytest.raises(UdsNegativeResponse) as ei:
         fpke_learn_next_key_on_coil(lnk_nrc22)  # type: ignore[arg-type]
     assert ei.value.nrc == 0x22
+
+
+def test_issue_312_fpke_icus2_dflash_top_2k_skips_erase_jobs_and_tolerates_erserr(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Issue #312 (83A920800B SW 4192):
+    On ICUSD / ICU-S2 clusters, 0xF800..0xFFFF (top 2 KiB above 992-block FDL ceiling) returns 0xFF on CPU read
+    while FACI 0x71 sets BCST/protection bits and FACI erase returns ERSERR (status=3, FSTATR=0x0000C000).
+    1. _build_faci_block_jobs must NOT schedule erase-only jobs at >= 0xF800 when both live & target bytes are 0xFF.
+    2. fpke_write_dflash_blocks_in_session must safely skip status=3/4 at >= 0xF800 while still raising < 0xF800.
+    """
+    import contextlib
+    from contitool.can import fpke as can_fpke
+    from contitool.core.fpke import FPKE_DFLASH_ICUS_OFFSET, FPKE_DFLASH_SIZE
+
+    live_clean = bytearray(b"\xff" * FPKE_DFLASH_SIZE)
+    live_mask = bytearray(FPKE_DFLASH_SIZE)
+    # Simulate real host programmed word at 0x0100 and ICU-S2 BCST mask across 0xF800..0xFFFF (with 0xFF CPU reads)
+    live_clean[0x0100:0x0104] = b"\x11\x22\x33\x44"
+    live_mask[0x0100:0x0104] = b"\xff\xff\xff\xff"
+    live_mask[FPKE_DFLASH_ICUS_OFFSET:] = b"\xff" * (FPKE_DFLASH_SIZE - FPKE_DFLASH_ICUS_OFFSET)
+
+    target_clean = bytearray(b"\xff" * FPKE_DFLASH_SIZE)
+    target_mask = bytearray(FPKE_DFLASH_SIZE)
+    target_clean[0x0100:0x0104] = b"\x55\x66\x77\x88"
+    target_mask[0x0100:0x0104] = b"\xff\xff\xff\xff"
+
+    jobs = can_fpke._build_faci_block_jobs(bytes(live_clean), live_mask, bytes(target_clean), target_mask)
+    assert [j["blk_off"] for j in jobs] == [0x0100]
+    assert all(j["blk_off"] < FPKE_DFLASH_ICUS_OFFSET for j in jobs)
+
+    # Also verify runtime defense-in-depth if an explicit job at >= 0xF800 hits ERSERR (status=3, FSTATR=0x0000C000)
+    fake_prof = {
+        "applet_entry": 0xFEDF8500,
+        "caller_return": 0x00012345,
+        "source_param": 0xFEDF8600,
+        "result_addr": 0xFEDF8700,
+        "saved_return": 0xFEDFA100,
+    }
+    monkeypatch.setattr(can_fpke, "_refine_link_profile_from_stack", lambda _lnk: fake_prof)
+    monkeypatch.setattr(can_fpke, "_resolve_link_profile", lambda _lnk: fake_prof)
+
+    @contextlib.contextmanager
+    def _fake_guard(_lnk, payload, **_kw):
+        yield {"payload": payload, "ram_restored": True}
+
+    monkeypatch.setattr(can_fpke, "_applet_ram_guard", _fake_guard)
+    last_off = {"val": 0}
+
+    def _fake_w3d(_lnk, addr: int, data: bytes) -> None:
+        if addr == fake_prof["source_param"] and len(data) >= 8:
+            last_off["val"] = struct.unpack_from("<H", data, 0)[0]
+
+    def _fake_r23(_lnk, _addr: int, _sz: int) -> bytes:
+        buf = bytearray(260)
+        buf[256:260] = b"SCAN"
+        if last_off["val"] >= FPKE_DFLASH_ICUS_OFFSET:
+            struct.pack_into("<II", buf, 0, 3, 0x0000C000)  # ERSERR
+        else:
+            struct.pack_into("<II", buf, 0, 1, 0x00008000)  # OK
+        return bytes(buf)
+
+    monkeypatch.setattr(can_fpke, "fpke_write_memory_0x3d", _fake_w3d)
+    monkeypatch.setattr(can_fpke, "fpke_read_memory_0x23", _fake_r23)
+
+    explicit_jobs = [
+        {"blk_off": 0x0100, "do_erase": True, "prog_mask": 1, "target_mask16": 1, "data": b"\x55\x66\x77\x88" + b"\xff" * 60},
+        {"blk_off": 0xF800, "do_erase": True, "prog_mask": 0, "target_mask16": 0, "data": b"\xff" * 64},
+    ]
+    stats = can_fpke.fpke_write_dflash_blocks_in_session(object(), explicit_jobs)  # type: ignore[arg-type]
+    assert stats["blocks_written"] == 1
+    assert stats["skipped_icus_offsets"] == [0xF800]
+
+    # Below 0xF800, ERSERR still raises RuntimeError immediately
+    def _fake_r23_host_fail(_lnk, _addr: int, _sz: int) -> bytes:
+        buf = bytearray(260)
+        buf[256:260] = b"SCAN"
+        struct.pack_into("<II", buf, 0, 3, 0x0000C000)
+        return bytes(buf)
+
+    monkeypatch.setattr(can_fpke, "fpke_read_memory_0x23", _fake_r23_host_fail)
+    with pytest.raises(RuntimeError, match=r"0x0100.*ERSERR"):
+        can_fpke.fpke_write_dflash_blocks_in_session(object(), [explicit_jobs[0]])  # type: ignore[arg-type]
+
+
+def test_fpke_3g0_vw48x_external_immo_5c_callout_and_high_eel_id_refinement(tmp_path: Path) -> None:
+    from PySide6.QtWidgets import QApplication, QLabel
+    from contitool.core.fpke import (
+        EEL_83A_IDS,
+        EEL_MARK,
+        analyze_fpke_dflash,
+        eel_append_records,
+        eel_cs24,
+        format_fpke_report,
+        fpke_eel_layout,
+    )
+    from contitool.gui.main_window import MainWindow
+    from contitool.gui.theme import apply_theme
+
+    # 1. Build a 3G0 920 790 E (VW482 Passat B8 / Arteon) DataFlash dump:
+    #    WFS5a (0x66..0x68) stays in factory mode 0 (CS=FF..FF, VIN=---, 0 keys), while CP + CP2/SHE + odometer are present.
+    base_df = build_synthetic_fpke_dflash()
+    r02 = bytearray(b"\xff" * EEL_83A_IDS[0x02])
+    r02[:2] = struct.pack("<H", len(r02))
+    r02[3:8] = b"VW482"
+    r45 = bytearray(b"\x00" * EEL_83A_IDS[0x45])
+    r45[:2] = struct.pack("<H", len(r45))
+    r45[2:6] = b"6221"
+    r45[37:49] = b"3G0920790E  "
+    r66 = struct.pack("<H", EEL_83A_IDS[0x66]) + b"\xff" * (EEL_83A_IDS[0x66] - 2)
+    r67 = struct.pack("<H", EEL_83A_IDS[0x67]) + b"\xff" * 32 + b"\x00\x00\x00\x00\x00\xff"
+    r68 = bytearray(b"\xff" * EEL_83A_IDS[0x68])
+    r68[:2] = struct.pack("<H", len(r68))
+    r68[0x02:0x17] = bytes.fromhex("05041432") + b"\x00" * 16 + b"\x03"
+    r68[0x17:0x28] = b"-" * 17
+    r68[0x40:0x4E] = bytes.fromhex("0000030000000000000000000000")
+    r6d = bytearray(b"\x00" * EEL_83A_IDS[0x6D])
+    r6d[:2] = struct.pack("<H", len(r6d))
+    r6d[0x02:0x0C] = bytes.fromhex("22004d4d4d4d4d4d4d00")
+    r74 = bytearray(b"\x00" * EEL_83A_IDS[0x74])
+    r74[:2] = struct.pack("<H", len(r74))
+    r74[2:6] = bytes.fromhex("00038002")
+    r90 = bytearray(b"\x00" * EEL_83A_IDS[0x90])
+    r90[:2] = struct.pack("<H", len(r90))
+    r90[2] = 1
+    r90[0x10:0x20] = bytes.fromhex("c5a6484f66d2a3e23c56297f24fecd36")
+
+    df_3g0 = eel_append_records(
+        base_df,
+        {0x02: bytes(r02), 0x45: bytes(r45), 0x66: r66, 0x67: r67, 0x68: bytes(r68), 0x6D: bytes(r6d), 0x74: bytes(r74), 0x90: bytes(r90)},
+    )
+    info = analyze_fpke_dflash(df_3g0)
+    assert info["metadata"]["part_number"] == "3G0920790E"
+    assert info["metadata"]["vehicle_platform"] == "VW482"
+    assert info["immo_config"]["personalized"] is False
+    assert info["immo_config"]["external_immo_5c"] is True
+    assert info["component_protection_state"]["cp2_she_provisioned"] is True
+    assert info["component_protection_state"]["adapted"] is True
+    assert info["component_protection_state"]["active"] is False
+
+    set_lang("ru")
+    rep_txt = format_fpke_report(dflash_info=info)
+    assert "3Q0 959 435" in rep_txt and "WFS5c" in rep_txt
+
+    app = QApplication.instance() or QApplication([])
+    apply_theme(app)  # type: ignore[arg-type]
+    unit_dir = tmp_path / "vw482_3g0920790e"
+    unit_dir.mkdir()
+    (unit_dir / "Dflash.bin").write_bytes(df_3g0)
+    (unit_dir / "ExtraArea.bin").write_bytes(build_synthetic_extra_area())
+    win = MainWindow()
+    win.open_folder(str(unit_dir))
+    win.fpke_screen.select("secrets")
+    app.processEvents()
+    assert win.fpke_screen.nav_rows["secrets"].pill.text() == "05 KESSY"
+    lbl_txt = " ".join(lbl.text() for lbl in win.fpke_screen.findChildren(QLabel))
+    assert "3Q0 959 435" in lbl_txt and "WFS5c" in lbl_txt
+    win.close()
+
+    # 2. Verify _refine_eel_ids_from_dflash learns EEL IDs > 235 (e.g. ID 240, 24 B) so noisy CPU-read VBs never truncate
+    ext_lay = fpke_eel_layout(None, base_df)
+    ext_lay["ids"][240] = 24
+    ring_df = bytearray(b"\xff" * 0x10000)
+    for n in range(28):
+        b = n * 0x800
+        struct.pack_into("<I", ring_df, b + 0x04, EEL_MARK)
+        struct.pack_into("<I", ring_df, b + 0x10, eel_cs24(1))
+    struct.pack_into("<I", ring_df, 0x08, EEL_MARK)
+    struct.pack_into("<I", ring_df, 0x0C, EEL_MARK)
+    struct.pack_into("<I", ring_df, 0x14, eel_cs24(27 * 0x800 + 0x18))
+    rec_240 = struct.pack("<H", 24) + b"\x42" * 22
+    rec_60 = struct.pack("<HH3I", 16, 0xFFFF, 61500, 61500, 61500)
+    df_hi = eel_append_records(bytes(ring_df), {240: rec_240, 0x60: rec_60}, layout=ext_lay)
+    noisy_hi = bytearray(df_hi)
+    struct.pack_into("<I", noisy_hi, 20 * 0x800, 0x57555455)
+    parsed_hi = analyze_fpke_dflash(bytes(noisy_hi))
+    assert parsed_hi["pool"]["total_ids"] == 236
+    assert parsed_hi["odometer"]["odometer_km"] == 123_000
+
+
 
 
 

@@ -1,8 +1,8 @@
-# Радар адаптивного круиз-контроля `13 ACC Radar` (Bosch `MRR1Plus` / `MRRevo14F`)
+# Радар адаптивного круиз-контроля `13 ACC Radar` (Bosch `MRRevo14F` Gen1 / Gen2 & `MRR1Plus`)
 
 [![Read in English](https://img.shields.io/badge/lang-English-blue)](mrr-acc-radar.en.md) • [К оглавлению `docs/`](README.md)
 
-В этом документе подробно описано устройство радаров **Bosch MQB `13 ACC / J428`** поколений **Gen 1 (`MRR1Plus`, NXP `MPC5674K`)** и **Gen 2 (`MRRevo14F`, NXP `MPC5675K`)**, а также радаров **VW372**: карты памяти, рабочие области SRAM и MMU `TLB1`, протоколы `UDS`, `XCP` и скоростного канала `0x77E`, механизмы быстрого чтения и записи секторов `C90FL` через `DB_99ERASEROUTI`, работа с защитой компонентов (`CP`), активацией `SWaP / FSC` (включая `DID 0x3C00` и автолечение `legacy_3c01`), штатной прошивкой `.frf` / `.odx` (`FBLv`) и организация кода.
+В этом документе подробно описано устройство радаров **Bosch MQB `13 ACC / J428`** поколений **Gen 1 (`MRRevo14F Gen1`, NXP `MPC5674K`, `3Q0 907 572 A/B/C`)** и **Gen 2 (`MRRevo14F`, NXP `MPC5675K`)**, а также радаров **`MRR1Plus` (`VW372`, `5Q0 907 572 A..K`)**: карты памяти, рабочие области SRAM и MMU `TLB1`, протоколы `UDS`, `XCP` и скоростного канала `0x77E`, механизмы быстрого чтения и записи секторов `C90FL` через `DB_99ERASEROUTI`, работа с защитой компонентов (`CP`), активацией `SWaP / FSC` (включая `DID 0x3C00` и автолечение `legacy_3c01`), штатной прошивкой `.frf` / `.odx` (`FBLv`) и организация кода.
 
 ---
 
@@ -12,10 +12,10 @@
 
 | Поколение | Семейство | MCU (PowerPC VLE) | ASAM/ODX (`F19E`) | Профиль ПО | Каталожный номер (`F187`) | `CFLASH` | Приложение (`0x30000+`) | `SRAM` | `ram_safe_end` | Канарейка стека |
 | :---: | :--- | :--- | :--- | :---: | :--- | :---: | :---: | :---: | :---: | :---: |
-| **Gen 1** | `MRR1Plus` | `MPC5674K` (`e200z7d`) | `EV_ACCBOSCHVW48X` | `0130` | `3Q0907572A` | `1.5 МБ` | `0x150000` | `384 КБ` | `0x4005E000` | `0x4005E000` |
-| **Gen 1** | `MRR1Plus` | `MPC5674K` | `EV_ACCBOSCHVW48X` | `0192` | `3Q0907572B` | `1.5 МБ` | `0x150000` | `384 КБ` | `0x4005E000` | `0x4005E000` |
-| **Gen 1** | `MRR1Plus` | `MPC5674K` | `EV_ACCBOSCHVW48X` | `0194` | `3Q0907572B` | `1.5 МБ` | `0x150000` | `384 КБ` | `0x4005E000` | `0x4005E000` |
-| **Gen 1** | `MRR1Plus` | `MPC5674K` | `EV_ACCBOSCHVW48X` | `0196` | `3Q0907572C` | `1.5 МБ` | `0x150000` | `384 КБ` | `0x4005E000` | `0x4005E000` |
+| **Gen 1** | `MRRevo14F Gen1` | `MPC5674K` (`e200z7d`) | `EV_ACCBOSCHVW48X` | `0130` | `3Q0907572A` | `1.5 МБ` | `0x150000` | `384 КБ` | `0x4005E000` | `0x4005E000` |
+| **Gen 1** | `MRRevo14F Gen1` | `MPC5674K` | `EV_ACCBOSCHVW48X` | `0192` | `3Q0907572B` | `1.5 МБ` | `0x150000` | `384 КБ` | `0x4005E000` | `0x4005E000` |
+| **Gen 1** | `MRRevo14F Gen1` | `MPC5674K` | `EV_ACCBOSCHVW48X` | `0194` | `3Q0907572B` | `1.5 МБ` | `0x150000` | `384 КБ` | `0x4005E000` | `0x4005E000` |
+| **Gen 1** | `MRRevo14F Gen1` | `MPC5674K` | `EV_ACCBOSCHVW48X` | `0196` | `3Q0907572C` | `1.5 МБ` | `0x150000` | `384 КБ` | `0x4005E000` | `0x4005E000` |
 | **Gen 2** | `MRRevo14F` | `MPC5675K` (`e200z7d`) | `EV_ACCBOSCHVW416` | `0682` | `3QF907561D` | `2.0 МБ` | `0x1D0000` | `512 КБ` | `0x4007E000` | `0x4007A000` |
 | **Gen 2** | `MRRevo14F` | `MPC5675K` | `EV_ACCBOSCHVW416` | `X720` | `5Q0907572M` | `2.0 МБ` | `0x1D0000` | `512 КБ` | `0x4007E000` | `0x4007A000` |
 | **Gen 2** | `MRRevo14F` | `MPC5675K` | `EV_ACCBOSCHVW416` | `0771` | `5Q0907572R` | `2.0 МБ` | `0x1D0000` | `512 КБ` | `0x4007E000` | `0x4007A000` |
@@ -23,7 +23,7 @@
 
 ### Определение платформы и защитные проверки
 
-- **Семейство `VW372` (`EV_ACCMRRBOSCHVW372` / `EV_ACCBOSCHVW372`, например `5Q0907572D/K`):** классифицируется как Bosch (`bosch_family=True`, `verified=False`). Поддерживает UDS-диагностику, чтение памяти и `DFLASH0` по `XCP SHORT_UPLOAD` (через отдельный логин `20976`) и UDS-запись ключей `2E 00BE / 00BD`; прямая модификация секторов `CFLASH` и кросс-флеш FRF от `MRR1Plus`/`MRRevo14F` заблокированы.
+- **Семейство `MRR1Plus` / `VW372` (`EV_ACCMRRBOSCHVW372` / `EV_ACCBOSCHVW372`, например `5Q0907572A..K`):** классифицируется как Bosch (`bosch_family=True`, `verified=False`, `family="MRR1Plus"`). Поддерживает UDS-диагностику, чтение памяти и `DFLASH0` по `XCP SHORT_UPLOAD` (через отдельный логин `20976`) и UDS-запись ключей `2E 00BE / 00BD`; прямая модификация секторов `CFLASH` и кросс-флеш FRF от `MRRevo14F` Gen1/Gen2 заблокированы.
 - **Чужие платформы (`2Q0`, `5WA`, `7N0`, `CONTI`, `ARS`):** `_require_bosch_mrr_platform()` и предварительная проверка `_precheck_mrr_platform_before_bridge()` (до запуска RAM-моста `J533`) разрешают только чтение паспорта, статуса и DTC по UDS, блокируя XCP и перепрошивку.
 - **Защита от ошибочного профиля (`_require_matching_mrr_sw_profile`):** ручное указание `sw_profile`, не совпадающего с живым `F189`, отклоняется до записи в SRAM/Flash (если не передан `force=True`).
 
@@ -78,7 +78,7 @@
 
 1. **Базовое `XCP SHORT_UPLOAD (0xF4)` (`xcp_read_memory`):** читает по `1..7` байт на кадр; работает везде, включая D-PDU и штатную маршрутизацию `J533`.
 2. **Быстрое чтение `0x77E` (`xcp_read_fast_regions` + `mrr_build_fast_read_ram_driver`, ~25 КиБ/с):**
-   - Работает на Gen 1 (`TLB1[0x0B]`) и Gen 2 (`TLB1[0x04]`) при прямом CAN или RAM-мосте `J533` (отключено на D-PDU).
+   - Работает на Gen 1 (`TLB1[0x0B]`) и Gen 2 (`TLB1[0x04]`) при прямом CAN, RAM-мосте `J533` или D-PDU в RawMode (`every_id_raw=True`, VAS 6154A / VNCI).
    - **Изоляция Harvard L1 I-cache:** ядро `e200z7d` имеет раздельный кэш инструкций L1, который **не отслеживает** записи данных через `XCP DOWNLOAD (0xF0)`. Поэтому `fast_read_ram_driver` размещён по непересекающемуся адресу (`0x40061800` Gen 2 / `0x40038800` Gen 1), отдельно от `fast_write_ram_driver` (`0x40060100` / `0x40039900`) — чтобы после чтения не исполнились устаревшие кэшированные инструкции при запуске записи.
    - При чтении SRAM пре-хуковые байты (`xcp_synch_slot`, `ctrl_addr`, `drv_addr`) аккуратно подклеиваются обратно в буфер, чтобы дамп ОЗУ был чистым.
    - При отказе на самом первом чанке (`chunks_ok == 0`) после полного восстановления SRAM в `finally:` включается `_fast_read_failed = True` и чтение автоматически продолжается через `SHORT_UPLOAD`.
@@ -100,8 +100,8 @@
    - Внутри ЭБУ: сброс D-cache всей SRAM (`dcbf`) → выключение кэшей L1 → ремап `TLB1[0x12/0x13]` (на `DB_99ERASEROUTI`) и `TLB1[0x00]` (на `CFLASH`) → `flash_init`, `flash_unlock_all`, `flash_sector_map`, `ssd_flash_erase`, `ssd_blank_check` (с передачей `sector_driver_addr + 4` = `sbc_wd_poll` в качестве колбэка watchdog!) → приём 64-байтных батчей в `stage_buffer_addr` (`0x77E READY` ↔ `0x1BFEBA00`) → `ssd_flash_program` + `ssd_program_verify` → `flash_lock_all` → восстановление `BIU`, `FlexCAN`, `TLB1`, кэшей и `SWT`.
    - До и после прошивки сверяется 8-байтная канарейка стека (`user_stack_canary_addr`).
 3. **Пост-верификация после записи:**
-   - На прямом CAN / RAM-мосте: полное быстрое чтение `0x77E` + `BUILD_CHECKSUM` + побайтовое сравнение `SHA-256` (`verify_mode="full_readback"`).
-   - На D-PDU или при fallback: полный проход `XCP BUILD_CHECKSUM` (блоки `1 КиБ`) + точечное чтение изменённых байт + первых/последних 16 Б сектора через `SHORT_UPLOAD` (`_mrr_changed_spot_spans`, `verify_mode="xcp_build_checksum"`).
+   - На прямом CAN / RAM-мосте / D-PDU RawMode (`every_id_raw=True`): полное быстрое чтение `0x77E` + `BUILD_CHECKSUM` + побайтовое сравнение `SHA-256` (`verify_mode="full_readback"`).
+   - На D-PDU без RawMode или при fallback: полный проход `XCP BUILD_CHECKSUM` (блоки `1 КиБ`) + точечное чтение изменённых байт + первых/последних 16 Б сектора через `SHORT_UPLOAD` (`_mrr_changed_spot_spans`, `verify_mode="xcp_build_checksum"`).
 
 ---
 

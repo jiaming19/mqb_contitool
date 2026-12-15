@@ -1,5 +1,305 @@
 # Changelog / История изменений
 
+## 2.3.0-rc31 — 2026-12-15
+
+> [!IMPORTANT]
+> **RC31** — тестовая сборка ветки 2.3. Для повседневной работы с J533 доступна [стабильная версия v2.2.1a](https://github.com/perkthefox/mqb_contitool/releases/latest). Перед записью сохраните резервную копию своего блока.
+>
+> **RC31** is a preview of the 2.3 branch. For daily J533 work, [v2.2.1a remains the stable release](https://github.com/perkthefox/mqb_contitool/releases/latest). Back up your ECU before writing.
+
+### 🇷🇺 Что изменилось после RC30
+
+- **Вычисление радиосекрета `K_ffb` (`AES128_ECB_ENC(K_c, C16)`) для `09 BCM` и расшифровка `EEL 0x006A`.** По образам прошивок `17 FPK_E` (`0x00197720`) и `17 Kombi V850E2` (`0x0020BD50`) исправлена 16-байтная ROM-константа `FPKE_FFB_C16` (`5837cfd1731411120286804d2facaffe`), используемая каналом `WFS Ch 3` (`80 01`) для передачи ключа радиоканала `K_ffb` в `09 BCM` и расшифровки записей радиопультов ДУ из `EEL 0x006A` ([#355](https://github.com/perkthefox/mqb_contitool/issues/355)).
+- **Защита `09 BCM` от записи LF UID транспондеров из `EEL 0x0067` и аддитивное слияние пультов `FFB`.** Устранён ошибочный фоллбэк на LF UID чипов иммобилайзера из `EEL 0x0067` при пустой или очищенной очереди `EEL 0x006A`, добавлена фильтрация ранее ошибочно записанных LF UID из слотов `09 BCM`, а при частичной очереди `EEL 0x006A` после аддитивной привязки ключей (`Mode 5`) существующие радиопульты `09 BCM` автоматически объединяются с новыми пультами из `EEL 0x006A` с сохранением байтов флагов записи ([#355](https://github.com/perkthefox/mqb_contitool/issues/355)).
+- **Завершение аддитивного обучения ключей (`Mode 5`) на `17 FPK_E`.** При досрочном выходе из `Mode 5` (`learned_keys < allowed_keys`, ответ `7F 2E 7F` на `2E 02E1 00 00 80 01 / 80 00`) счётчик `allowed_keys` в ОЗУ автоматически выравнивается по `learned_keys` (с резервным прямым завершением `immo_mode = 1` на уровне 8) без ложного сообщения об отсутствии ответа узла `0x0E (09 BCM)` ([#355](https://github.com/perkthefox/mqb_contitool/issues/355)).
+
+### 🇬🇧 Changes since RC30
+
+- **`09 BCM` Radio Channel Key `K_ffb` (`AES128_ECB_ENC(K_c, C16)`) & `EEL 0x006A` Decryption.** Fixed the 16-byte ROM derivation constant `FPKE_FFB_C16` (`5837cfd1731411120286804d2facaffe`, verified in `17 FPK_E` `0x00197720` and `17 Kombi V850E2` `0x0020BD50`) used by `WFS Channel 3` (`80 01`) to derive `K_ffb` for `09 BCM` and decrypt queued UHF remote records in `EEL 0x006A` ([#355](https://github.com/perkthefox/mqb_contitool/issues/355)).
+- **No `EEL 0x0067` LF Transponder Fallback & Additive `FFB` Remote Merge in `09 BCM`.** Removed the fallback that synthesized `09 BCM` FFB slots from `EEL 0x0067` LF immobilizer transponder UIDs, added automatic filtering of previously written LF UIDs from `09 BCM` slots, and merged existing `09 BCM` UHF remotes with partial `EEL 0x006A` queues produced by `Mode 5` additive key learning while preserving record flags ([#355](https://github.com/perkthefox/mqb_contitool/issues/355)).
+- **`17 FPK_E` Additive Key Learning (`Mode 5`) Early Finish.** When `2E 02E1 00 00 80 01 / 80 00` returns `7F 2E 7F` because `learned_keys < allowed_keys` in `Mode 5`, ContiTool now clamps `allowed_keys` to `learned_keys` in RAM (with a direct Level-8 exit fallback) instead of misreporting a `0x0E (09 BCM)` Channel 3 timeout ([#355](https://github.com/perkthefox/mqb_contitool/issues/355)).
+
+## 2.3.0-rc30 — 2026-12-14
+
+> [!IMPORTANT]
+> **RC30** — тестовая сборка ветки 2.3. Для повседневной работы с J533 доступна [стабильная версия v2.2.1a](https://github.com/perkthefox/mqb_contitool/releases/latest). Перед записью сохраните резервную копию своего блока.
+>
+> **RC30** is a preview of the 2.3 branch. For daily J533 work, [v2.2.1a remains the stable release](https://github.com/perkthefox/mqb_contitool/releases/latest). Back up your ECU before writing.
+
+### 🇷🇺 Что изменилось после RC29
+
+- **Адаптеры `D-PDU` (`VAS 6154 / VNCI`) и запуск операций.** Исправлено исключение `TypeError: LogEntry.__init__() missing 1 required positional argument: 'timestamp'` при старте любой операции с адаптерами `D-PDU` / `VNCI` ([#344](https://github.com/perkthefox/mqb_contitool/issues/344) · [#345](https://github.com/perkthefox/mqb_contitool/issues/345) · [#346](https://github.com/perkthefox/mqb_contitool/issues/346)).
+- **Освобождение сессии `D-PDU` после работы с `17 FPK_E` через шлюз `J533`.** Исправлена утечка соединения `FpkeCanLink` в `_managed_fpke_session`, когда уровень доступа 8 уже был открыт по UDS без запуска RAM-моста: сессия `D-PDU` теперь гарантированно освобождается после завершения или ошибки чтения, устраняя блокировку `The D-PDU adapter is busy with another operation` при последующем опросе `09 BCM` и проверке связи ([#347](https://github.com/perkthefox/mqb_contitool/issues/347) · [#348](https://github.com/perkthefox/mqb_contitool/issues/348) · [#349](https://github.com/perkthefox/mqb_contitool/issues/349)).
+- **Извлечение `S0 / S1` из ОЗУ и обучение ключей на 134-блочных панелях `17 Kombi / AID Gen 1` (`ПО 4191`).** По таблице секций `GHS .secinfo` прошивки `SW 4191` (`5G1 920 791 / A / B`, `5G1 920 895 / 985 B`) уточнены размер `.EEL_Data` (`0x270`) и раскладка `.secdata` (`0x944 Б`: полное 126-байтное зеркало `EEL 0x0068`, смещения `Slot A/B`, `S0 || S1` и `slots_flag`), а также добавлено авточтение `CRC-32(Slot A/B)` из `EEL 0x0068`, если дамп `Dflash.bin` не был открыт заранее ([#342](https://github.com/perkthefox/mqb_contitool/issues/342)).
+- **Ранние радары `13 ACC MRR1Plus` (`EV_ACCMRRBoschVW372` до `ПО 0400`).** Блоки без канала `DID 0x0902 (XcpGate)` в прошивке (например, `5Q0 907 572 D` `ПО 0304`) сразу классифицируются как работающие только по чистому `UDS`, открываются без ошибки `7F 2E 31` и отображают точное пояснение о необходимости обновления ПО радара через ODIS-E до `0400+` для доступа по `XCP` ([#343](https://github.com/perkthefox/mqb_contitool/issues/343)).
+
+### 🇬🇧 Changes since RC29
+
+- **`D-PDU` (`VAS 6154 / VNCI`) Adapters & Operation Start.** Fixed `TypeError: LogEntry.__init__() missing 1 required positional argument: 'timestamp'` raised when starting any GUI operation with a `D-PDU` or `VNCI` adapter selected ([#344](https://github.com/perkthefox/mqb_contitool/issues/344) · [#345](https://github.com/perkthefox/mqb_contitool/issues/345) · [#346](https://github.com/perkthefox/mqb_contitool/issues/346)).
+- **`D-PDU` Session Release after `17 FPK_E` Gateway UDS Operations.** Fixed an `FpkeCanLink` leak in `_managed_fpke_session` when vendor level 8 was already active over `J533` UDS without starting the RAM bridge, preventing `The D-PDU adapter is busy with another operation` on subsequent `09 BCM` operations and connection checks ([#347](https://github.com/perkthefox/mqb_contitool/issues/347) · [#348](https://github.com/perkthefox/mqb_contitool/issues/348) · [#349](https://github.com/perkthefox/mqb_contitool/issues/349)).
+- **RAM `S0 / S1` Extraction & Key Learning on 134-Block `17 Kombi / AID Gen 1` (`SW 4191`).** Added exact `GHS .secinfo` `.EEL_Data` (`0x270`) and `.secdata` (`0x944 B`) offsets for 134-block V850E2 `SW 4191` clusters (`5G1 920 791 / A / B`, `5G1 920 895 / 985 B`) and automatic `CRC-32(Slot A/B)` lookup from `EEL 0x0068` when no `Dflash.bin` dump is pre-loaded ([#342](https://github.com/perkthefox/mqb_contitool/issues/342)).
+- **Early `13 ACC MRR1Plus` Radars (`EV_ACCMRRBoschVW372` prior to `SW 0400`).** Units whose firmware predates `DID 0x0902 (XcpGate)` (such as `5Q0 907 572 D` `SW 0304`) are now classified as pure-`UDS` (`XCP` unavailable), open directly over `UDS` without hitting `7F 2E 31`, and explain that an ODIS-E update to `SW 0400+` is required for `XCP` memory access ([#343](https://github.com/perkthefox/mqb_contitool/issues/343)).
+
+## 2.3.0-rc29 — 2026-12-14
+
+> [!IMPORTANT]
+> **RC29** — тестовая сборка ветки 2.3. Для повседневной работы с J533 доступна [стабильная версия v2.2.1a](https://github.com/perkthefox/mqb_contitool/releases/latest). Перед записью сохраните резервную копию своего блока.
+>
+> **RC29** is a preview of the 2.3 branch. For daily J533 work, [v2.2.1a remains the stable release](https://github.com/perkthefox/mqb_contitool/releases/latest). Back up your ECU before writing.
+
+### 🇷🇺 Что изменилось после RC28
+
+- **Калькулятор WFS5 `S0 / S1` и 32 Б `Dealer Sync` по известным `CS` (`AKL`) + иммо-дата VVDI / Autel.** Расчёт `S0 / S1` и 32-байтной строки синхронизации дилерского ключа Megamos AES по `CS` блоков для всех конфигураций `00..23` (`ECU`, `TCU`, `ELV`, `OCU`, `MSG_2..MSG_4`, `VTS`) с проверкой пересечений байтов, линейным обращением `CRC-32` над `GF(2)` и контролем покрытия `partners_mask` (`0x41`). Доступен из меню «Файл», вкладок иммобилайзера и ключей `17 FPK_E` / `17 Kombi`, мастера обучения ключей через катушку LF и из CLI (`fpke calc-sync`, `kombi calc-sync`).
+- **Подбор `2B ELV CS` по CAN без вскрытия защёлки (`UDS 22 02F9`).** При известных `ECU CS + TCU CS + CRC-32(Slot A)` остаётся ровно 256 кандидатов `ELV CS` — один read-only запрос `22 02E0 -> 22 02F9` по Komfort CAN или через OBD-II (`via_gateway`) находит родной `ELV CS` без чтения DataFlash защёлки (кнопка в калькуляторе и `elv recover-cs`).
+- **Импорт и сохранение 189-байтной иммо-даты приборки (формат VVDI2 / Key Tool Plus / Autel).** Прямое открытие контейнеров `EEL 0x68 + 0x67 + 0x66` (`189 Б`), кнопка «Сохранить иммо-дату» (`fpke/kombi export-mqb-immo`), сравнение паспортов и перенос донора `A -> B`.
+- **Панели `17 Kombi VDD` и обучение ключей.** Исправлено смещение `immo_flags` (`EEL 0x68+0x45` / `RAM +0x43`) и адреса ОЗУ `5NA 920 850 *` (`SW 0310 / 0312`), чтобы обученный ключ получал признак дилерского и панель корректно выходила из `Key mode 1-1`. Исправлена регрессия `RC28` с разделением кеша сессии `ecu_kind="kombi"`, добавлены показ/вставка 64-HEX строки `Dealer Sync` и новые идентификаторы панелей `Kombi`. [#337](https://github.com/perkthefox/mqb_contitool/issues/337) · [#341](https://github.com/perkthefox/mqb_contitool/pull/341) (спасибо `@zzHAMZAzz`!)
+- **Блок `09 BCM` (радиопульты `FFB`).** При адаптации пультов по приборке сохраняются оригинальные серийные ID брелоков в `09 BCM`, если очередь `EEL 0x006A` в приборке пуста (`0xFF`), а при смене частоты записи `0x006A` перешифровываются под выбранную частоту.
+- **Радары `13 ACC MRR` (Bosch) и `13 ACC ARS4B` (`2Q0`).** Исправлена работа с радарами `3QF 907 561 D` (`SW 0650..0780`) ([#340](https://github.com/perkthefox/mqb_contitool/issues/340)). Для `13 MRR` добавлены распиновка разъёма `T8`, рекомендации совместимых `.frf` для неподдерживаемых версий ПО, патч проверки RSA в бутлоадере `FBLV` (для прошивки неподписанных `.odx`), патч проверки RSA `SWaP / FSC` (приём строк активации с нулевой подписью `00..00`) и замена публичного ключа `SWaP RSA-1024` с генерацией `FSC`. Расширен поиск точек `CP` и ОЗУ `VFBL` на неподтверждённых прошивках `2Q0 ARS4B` ([#336](https://github.com/perkthefox/mqb_contitool/issues/336)).
+- **Адаптеры `VNCI`.** При выборе или обнаружении клонов `VNCI` в GUI и CLI выводится предупреждение о нестабильной работе драйвера, риске повреждения блока при записи и минимальном приоритете рассмотрения обращений по сбоям `VNCI`.
+
+### 🇬🇧 Changes since RC28
+
+- **WFS5 `S0 / S1` & 32-Byte `Dealer Sync` Calculator from Module `CS` (`AKL`) + VVDI / Autel Immo Data.** Solves `S0 / S1` and the 32-byte Megamos AES dealer key sync string from known module `CS` values across all `00..23` configurations (`ECU`, `TCU`, `ELV`, `OCU`, `MSG_2..MSG_4`, `VTS`) with byte-overlap verification, linear `GF(2)` `CRC-32` inversion, and `partners_mask` (`0x41`) coverage warnings. Available from the File menu, `17 FPK_E` / `17 Kombi` tabs, the stock LF coil key learning wizard, and CLI (`fpke calc-sync`, `kombi calc-sync`).
+- **Live CAN `2B ELV CS` Recovery without Opening the Lock (`UDS 22 02F9`).** When `ECU CS + TCU CS + CRC-32(Slot A)` are known, only 256 mathematical `ELV CS` candidates remain — one read-only `22 02E0 -> 22 02F9` query over Komfort CAN or OBD-II (`via_gateway`) pinpoints the exact factory `ELV CS` without reading ELV DataFlash (calculator button and `elv recover-cs`).
+- **189-Byte Cluster Immo Data Import & Save (VVDI2 / Key Tool Plus / Autel format).** Directly open `EEL 0x68 + 0x67 + 0x66` (`189 B`) containers, export via “Save Immo Data” (`fpke/kombi export-mqb-immo`), compare passports, and use as a Donor `A -> B` source.
+- **`17 Kombi VDD` Clusters & Key Learning.** Fixed V850E2 `immo_flags` offset (`EEL 0x68+0x45` / `RAM +0x43`) and `5NA 920 850 *` (`SW 0310 / 0312`) RAM addresses so learned keys retain dealer-key status and clusters exit `Key mode 1-1` cleanly. Fixed the `RC28` `ecu_kind="kombi"` cached-link regression, added 64-HEX `Dealer Sync` display/paste, and expanded recognized `Kombi` identifiers. [#337](https://github.com/perkthefox/mqb_contitool/issues/337) · [#341](https://github.com/perkthefox/mqb_contitool/pull/341) (thanks `@zzHAMZAzz`!)
+- **`09 BCM` Remote Controls (`FFB`).** Syncing from the cluster now preserves existing `09 BCM` remote serial IDs when cluster queue `EEL 0x006A` is empty (`0xFF`) and re-encrypts `0x006A` entries when changing RF frequency.
+- **`13 ACC MRR` (Bosch) & `13 ACC ARS4B` (`2Q0`) Radars.** Fixed detection and key readout on `3QF 907 561 D` (`SW 0650..0780`) ([#340](https://github.com/perkthefox/mqb_contitool/issues/340)). Added `T8` Bosch MRR bench pinout, compatible `.frf` upgrade suggestions for unsupported firmware, `FBLV` bootloader RSA signature check bypass (for custom `.odx` flashing), `SWaP / FSC` RSA check bypass (accepting zero-signature `00..00` activation strings), and custom `SWaP RSA-1024` public key replacement with `FSC` signing. Expanded heuristic `CP` site and `VFBL` RAM probing on unverified `2Q0 ARS4B` builds ([#336](https://github.com/perkthefox/mqb_contitool/issues/336)).
+- **`VNCI` Adapters.** Selecting or detecting a `VNCI` clone in GUI or CLI displays an explicit warning about driver instability, bricking risks during flash writes, and lowest issue-triage priority for `VNCI`-related failures.
+
+## 2.3.0-rc28 — 2026-12-13
+
+> [!IMPORTANT]
+> **RC28** — тестовая сборка ветки 2.3. Для повседневной работы с J533 доступна [стабильная версия v2.2.1a](https://github.com/perkthefox/mqb_contitool/releases/latest). Перед записью сохраните резервную копию своего блока.
+>
+> **RC28** is a preview of the 2.3 branch. For daily J533 work, [v2.2.1a remains the stable release](https://github.com/perkthefox/mqb_contitool/releases/latest). Back up your ECU before writing.
+
+| Выбор блока · ECU selection | Обзор 2Q0 · Radar overview |
+|:---:|:---:|
+| [![Выбор блока на схеме автомобиля](https://raw.githubusercontent.com/perkthefox/mqb_contitool/v2.3.0-rc28/assets/screenshots/ru_reskin_start.png)](https://raw.githubusercontent.com/perkthefox/mqb_contitool/v2.3.0-rc28/assets/screenshots/ru_reskin_start.png) | [![2Q0 radar overview](https://raw.githubusercontent.com/perkthefox/mqb_contitool/v2.3.0-rc28/assets/screenshots/en_reskin_radar.png)](https://raw.githubusercontent.com/perkthefox/mqb_contitool/v2.3.0-rc28/assets/screenshots/en_reskin_radar.png) |
+
+### 🇷🇺 Что изменилось после RC27
+
+- **Интерфейс.** Выбирайте блок на схеме автомобиля или в списке. Для работы без адаптера перетащите папку или файлы в окно. Основное действие видно сразу, дополнительные команды собраны в меню. Плавные переходы можно отключить в настройках.
+- **Радар 2Q0.** Вкладка «Обзор» показывает функции в прошивке. Выбор новых значений вынесен в «Параметры», работа с ключами — в отдельную вкладку. Технические данные раскрываются по запросу.
+- **Четыре языка.** Русский, английский, турецкий и упрощённый китайский входят в сборку. Сменить язык можно в правом верхнем углу. Через «Вид → Языки и переводы…» можно добавить JSON без перезапуска. [Инструкция](https://github.com/perkthefox/mqb_contitool/blob/v2.3.0-rc28/TRANSLATING.md) · [Набор переводчика](https://github.com/perkthefox/mqb_contitool/releases/download/v2.3.0-rc28/ContiTool-v2.3.0-rc28-translations.zip)
+- **Сканирование и ошибки.** После смены языка обновляются предупреждения о совместимости и описания известных ошибок. Запоздалый ответ от предыдущего сканирования больше не заменяет результаты другого блока с тем же адресом.
+- **Панели 17.** Исправлено определение `3G0920791D` с ПО `4191` и вариантом `EV_DashBoardVDDMQBAB`. Теперь выбирается Kombi. Ответ по UDS и проверенная поддержка памяти отображаются отдельно. Для панели другого производителя остаётся стандартная диагностика. [#329](https://github.com/perkthefox/mqb_contitool/issues/329) · [#332](https://github.com/perkthefox/mqb_contitool/issues/332)
+- **Контроль записи Kombi.** Если проверка не прошла, сообщение различает отсутствие актуальной записи и несовпадение данных, а также указывает файл контрольного чтения. В обоих случаях запись остаётся неподтверждённой. [#327](https://github.com/perkthefox/mqb_contitool/issues/327)
+- **D-PDU.** Вторая операция больше не перехватывает занятый адаптер. При закрытии программа ждёт завершения работы с драйвером. Исправлена обработка остановки приёмника, потери связи и отмены отправки. Подтверждения на разных каналах учитываются раздельно.
+- **Linux x86_64.** Сборка перенесена на Debian 12 с glibc 2.36. Перед публикацией проверяется запуск программы из распакованного архива.
+- **Сборка.** Тесты выполняются параллельно. Повторная локальная сборка использует кеш. В файле `SHA256SUMS` собраны контрольные суммы архивов и образа DMG.
+
+**Ограничения.** Статус «Доступ к памяти не проверен» означает, что совместимость конкретной панели ещё не подтверждена. Отказы и тайм-ауты из [#326](https://github.com/perkthefox/mqb_contitool/issues/326), [#328](https://github.com/perkthefox/mqb_contitool/issues/328), [#331](https://github.com/perkthefox/mqb_contitool/issues/331) и [#332](https://github.com/perkthefox/mqb_contitool/issues/332) требуют повторной проверки на оборудовании.
+
+### 🇬🇧 Changes since RC27
+
+- **Desktop interface.** Select an ECU in the list or on the vehicle diagram. Drop files or a folder into the window to work offline. The main action stays in view, with additional commands in menus. You can turn off transitions in Settings.
+- **2Q0 radar.** Overview shows the features found in the firmware. Settings and Keys have their own tabs. Expand Technical details when you need them.
+- **Four languages.** Russian, English, Turkish and Simplified Chinese are included. Switch languages in the top right or add a JSON translation under **View → Languages and translations** without restarting. [Guide](https://github.com/perkthefox/mqb_contitool/blob/v2.3.0-rc28/TRANSLATING.en.md) · [Translation kit](https://github.com/perkthefox/mqb_contitool/releases/download/v2.3.0-rc28/ContiTool-v2.3.0-rc28-translations.zip)
+- **Bus scans and faults.** Compatibility warnings and known fault descriptions follow the selected language. A late reply from an earlier scan can no longer overwrite results for another ECU at the same address.
+- **Instrument clusters.** Corrected detection of `3G0920791D` with software `4191` and variant `EV_DashBoardVDDMQBAB` as Kombi. The UI distinguishes a UDS response from verified memory support. Standard diagnostics remain available for other manufacturers. [#329](https://github.com/perkthefox/mqb_contitool/issues/329) · [#332](https://github.com/perkthefox/mqb_contitool/issues/332)
+- **Kombi write verification.** A failed readback now distinguishes a missing current record from a data mismatch and names the saved readback file. In both cases the write remains unconfirmed. [#327](https://github.com/perkthefox/mqb_contitool/issues/327)
+- **D-PDU.** A second operation can no longer take over a busy adapter. Closing a session respects outstanding driver calls. ContiTool detects a stopped receiver, connection loss and cancelled sends, and tracks completions separately for each link.
+- **Linux x86_64.** The Linux build now runs on Debian 12 with glibc 2.36. The release workflow starts the executable from the extracted archive before publishing.
+- **Builds.** Tests run in parallel and local rebuilds reuse cached work. `SHA256SUMS` includes the checksums for all archives and the disk image.
+
+**Known limitations.** “Memory access unverified” means compatibility with that cluster still needs confirmation. The rejections and timeouts in [#326](https://github.com/perkthefox/mqb_contitool/issues/326), [#328](https://github.com/perkthefox/mqb_contitool/issues/328), [#331](https://github.com/perkthefox/mqb_contitool/issues/331) and [#332](https://github.com/perkthefox/mqb_contitool/issues/332) still need hardware testing.
+
+## 2.3.0-rc27 — 2026-12-11
+
+> [!WARNING]
+> **🇷🇺 Релиз-кандидат `2.3.0-rc27` — тестовая сборка ветки `2.3.0`, не основной релиз.**
+> Для повседневной работы со шлюзом `19 J533` оставайтесь на стабильном **[`v2.2.1a`](https://github.com/perkthefox/mqb_contitool/releases/latest)**. Все изменения ветки `2.3.0` и чеклист обкатки отслеживаются в **[PR #58](https://github.com/perkthefox/mqb_contitool/pull/58)**.
+>
+> **🇬🇧 Release Candidate `2.3.0-rc27` — preview build of the `2.3.0` branch, not the stable release.**
+> For daily `19 J533` gateway work, stay on stable **[`v2.2.1a`](https://github.com/perkthefox/mqb_contitool/releases/latest)**. Full `2.3.0` tracking and stabilization checklist live in **[PR #58](https://github.com/perkthefox/mqb_contitool/pull/58)**.
+
+### 🇷🇺 Что нового в `2.3.0-rc27` (поверх `2.3.0-rc26`)
+- **`13 ACC ARS4B` (`2Q0 907 572`) — активация выбранных лицензий `SWaP / FeC` в ОЗУ (`swap_state_ram` + `UDS 22 3C00`) без ошибок `U101400` (`FSAT_CODING2SWAP_ERR_*`):**
+  - Исправлен патч точки `swap_caller` на возврат `1` (`SWaP init READY` = `0x08` в `0x010EA754`; ранее `0` переводил автомат `FSAT_SWaP_Main` в `0x0C NOT READY`, из-за чего `swap_state_ram` оставался заморожен на старых кодах из NvM и при смене кодировки под выбранный пресет `8-3-5-7` загорались `0x031201..0x031204` / `U101400`).
+  - В `swap_stub` добавлена строгая проверка границ групп `0x90..0x93` (исключает алиасинг 5-й группы `10009400` на Gen 1 `0155..X371`), а в `swap_check_or_alloc` добавлена живая синхронизация `swap_table_ram` (`row[3] = level`, статус `0xFF` / `0xB0`) на всех **15/15** версиях ПО (`0155..0401`, `P380`, `X371..X390`) — измеряемые величины ODIS (`$3C00`) и карточка ContiTool теперь сразу отображают активные пропатченные `FeC`.
+  - Добавлено распознавание радаров со старым патчем `rc26`, предупреждающая плашка в GUI и обновление прошивки в один клик без ошибки `Instruction mismatch`.
+- **`CAN Hacker` (`CanHackerBus`) — исправлена регрессия `rc25/rc26` при чтении и записи щитков `17 FPK_E` на Windows:**
+  - Убран пост-инициализационный вызов `set_buffer_size(262144, 65536)` (`Win32 SetupComm` после `SetCommState`/`PurgeComm` с размерами `>= 64 КиБ`, младшие 16 бит `0x0000`), срывавший обмен на Windows VCP-драйверах `CAN Hacker` (`stmcdc.sys` / `usbser.sys`), и возвращён проверенный цикл приёма `rc23/rc24`.
+- **`17 FPK_E / AID` — распознавание архитектуры `VW48x / WFS5c` (`3G0 920 xxx`, Passat B8 / Arteon), `CP2 / SHE` и `EEL ID > 235`:**
+  - На щитках `3G0 920 xxx` (`VW48x`: Passat B8 / Arteon), где мастер иммобилайзера `WFS5c` находится в блоке `05/25 KESSY` (`3Q0 959 435`), а в самой приборке хранятся только `CP / CP2-SHE` и пробег (`EEL 0x66–0x68` пустые с завода), вместо предупреждения `Virgin / blank` теперь отображается статус **`05 KESSY` (`Immo 5c в 05 KESSY`)** с подробным пояснением архитектуры и учётом провижининга `CP2 / SHE` (`EEL 0x74 / 0x90`).
+  - В `_refine_eel_ids_from_dflash` добавлено автообучение новых идентификаторов `EEL ID > 235` по упакованной геометрии виртуальных блоков.
+
+### 🇬🇧 What's New in `2.3.0-rc27` (since `2.3.0-rc26`)
+- **`13 ACC ARS4B` (`2Q0 907 572`) — live RAM `SWaP / FeC` activation (`swap_state_ram` + `UDS 22 3C00`) eliminating `U101400` (`FSAT_CODING2SWAP_ERR_*`):**
+  - Fixed the `swap_caller` patch site to return `1` (`SWaP init READY` = `0x08` in `0x010EA754`; previously `0` left `FSAT_SWaP_Main` in `0x0C NOT READY`, freezing `swap_state_ram` on stale NvM FeCs and raising `0x031201..0x031204` / `U101400` when coded to `8-3-5-7`).
+  - Added strict `0x90..0x93` group bounds checking to `swap_stub` (preventing 5th-group `10009400` aliasing on Gen 1 `0155..X371`) and live `swap_table_ram` synchronization (`row[3] = level`, status `0xFF` / `0xB0`) across all **15/15** firmware builds (`0155..0401`, `P380`, `X371..X390`) so ODIS `$3C00` measuring blocks and ContiTool immediately report the patched active FeCs.
+  - Added backwards-compatible detection, GUI upgrade banner, and one-click re-patching for units flashed with `rc26`.
+- **`CAN Hacker` (`CanHackerBus`) — fixed `rc25/rc26` Windows VCP regression on `17 FPK_E` read/write:**
+  - Removed post-open `set_buffer_size(262144, 65536)` (`Win32 SetupComm` after `SetCommState`/`PurgeComm` with `>= 64 KiB` zero-low16 sizes that stalled Windows `stmcdc.sys` / `usbser.sys` CAN-Hacker VCP queues) and restored the `rc23/rc24` reader loop.
+- **`17 FPK_E / AID` — `VW48x / WFS5c` (`3G0 920 xxx`, Passat B8 / Arteon) architecture detection, `CP2 / SHE`, and `EEL ID > 235`:**
+  - Detects `VW48x` (`3G0 920 xxx`) clusters where the `WFS5c` immobilizer master resides in `05/25 KESSY` (`3Q0 959 435`) and the cluster stores only `CP / CP2-SHE` and odometer (leaving `EEL 0x66–0x68` factory-blank), replacing the misleading `Virgin / blank` warning with an explicit **`05 KESSY` (`Immo 5c in 05 KESSY`)** status and `CP2 / SHE` (`EEL 0x74 / 0x90`) provisioning check.
+  - Extended `_refine_eel_ids_from_dflash` to learn `EEL ID > 235` entries from packed virtual-block geometry.
+
+## 2.3.0-rc26 — 2026-12-10
+
+> [!WARNING]
+> **🇷🇺 Релиз-кандидат `2.3.0-rc26` — тестовая сборка ветки `2.3.0`, не основной релиз.**
+> Для повседневной работы со шлюзом `19 J533` оставайтесь на стабильном **[`v2.2.1a`](https://github.com/perkthefox/mqb_contitool/releases/latest)**. Все изменения ветки `2.3.0` и чеклист обкатки отслеживаются в **[PR #58](https://github.com/perkthefox/mqb_contitool/pull/58)**.
+>
+> **🇬🇧 Release Candidate `2.3.0-rc26` — preview build of the `2.3.0` branch, not the stable release.**
+> For daily `19 J533` gateway work, stay on stable **[`v2.2.1a`](https://github.com/perkthefox/mqb_contitool/releases/latest)**. Full `2.3.0` tracking and stabilization checklist live in **[PR #58](https://github.com/perkthefox/mqb_contitool/pull/58)**.
+
+### 🇷🇺 Что нового в `2.3.0-rc26` (поверх `2.3.0-rc25`)
+- **`09 BCM` (Continental MQBAB) — добавлен профиль `dg_0312` для `5Q0 937 084 DG / DH` SW `0312` (#164, PR #315 — спасибо `@magna413`!):**
+  - Добавлен и проверен на живом автомобиле (`5Q0937084DH SW 0312`) профиль адресов ОЗУ **`dg_0312`** (`XCP 0x1BFC7600/01`, извлечение `IKA / GFA / K_ffb` через `XCP + Job 3` и адаптация пультов `FFB`) с интеграцией в автоопределение, CLI (`--profile dg_0312`), выбор профиля в GUI и документацию.
+- **`19 J533` RAM-Bridge — автоматическая проверка таблиц `Port_Init` шлюза перед включением `full_port_init` на `ch2` (PR #315 — спасибо `@magna413`!):**
+  - В `J533CanBridge` добавлен параметр `full_port_init` (`True / False / None`): на шинах `ch0 / ch1 / ch4 / ch5` по умолчанию сохраняется компактная минимальная настройка выводов (`1 344 Б`), а на `ch2` (`Extended CAN`: радары `13 ACC`) перед загрузкой моста из CFlash шлюза (`0x0000C62C`, `0x18C Б`) вычитываются и сверяются по SHA-256 заводские таблицы `Port_Init` (`3Q0 907 530` SW `5xxx / 6xxx`), чтобы полная конфигурация портов `P8/P9/P11/P12/P18/P20` (`P12_0 = CAN2TX`) применялась только на совместимых ревизиях платы.
+- **`13 ACC MRR` (Bosch) — уточнена классификация `MRRevo14F Gen1` vs `MRR1Plus` (`VW372`) (PR #318 — спасибо `@magna413`!):**
+  - Радары `3Q0 907 572 A/B/C` (`SW 0130 / 0192 / 0194 / 0196`, `EV_ACCBOSCHVW48X`, `ACC BOSCH MQBJ428`, маркер `SecNv 0x01`, `MPC5674K`) теперь корректно именуются **`MRRevo14F Gen1`**, а имя **`MRR1Plus`** сохранено за радарами `VW372` (`5Q0 907 572 A..K`, `EV_ACCMRRBoschVW372`, `MRR1 VW MQB`, маркер `SecNv 0x10`). Дополнительно расширено распознавание `MQBJ428` в `mrr_support_info`.
+
+### 🇬🇧 What's New in `2.3.0-rc26` (since `2.3.0-rc25`)
+- **`09 BCM` (Continental MQBAB) — `dg_0312` profile for `5Q0 937 084 DG / DH` SW `0312` (#164, PR #315 — thanks `@magna413`!):**
+  - Added and car-verified the **`dg_0312`** SRAM profile (`XCP 0x1BFC7600/01`, `XCP + Job 3` `IKA / GFA / K_ffb` readout, and `FFB` remote key adaptation), wired across auto-detection, CLI (`--profile dg_0312`), the GUI profile selector, and documentation.
+- **`19 J533` RAM-Bridge — automatic `Port_Init` table verification on `ch2` (`full_port_init`) (PR #315 — thanks `@magna413`!):**
+  - Added `full_port_init` (`True / False / None`) to `J533CanBridge` and `build_j533_can_bridge_applet`: `ch0 / ch1 / ch4 / ch5` keep the compact minimal pin setup (`1,344 B`) by default, while `ch2` (`Extended CAN`: `13 ACC` radars) reads the gateway's own `Port_Init` tables (`0x0000C62C`, `0x18C B`) in the RAM-Loader and replays the full stock `P8/P9/P11/P12/P18/P20` (`P12_0 = CAN2TX`) configuration only when `SHA-256` matches verified `3Q0 907 530` `5xxx / 6xxx` hardware.
+- **`13 ACC MRR` (Bosch) — accurate `MRRevo14F Gen1` vs `MRR1Plus` (`VW372`) naming (PR #318 — thanks `@magna413`!):**
+  - Named `3Q0 907 572 A/B/C` (`SW 0130 / 0192 / 0194 / 0196`, `EV_ACCBOSCHVW48X`, `ACC BOSCH MQBJ428`, `SecNv` marker `0x01`, `MPC5674K`) **`MRRevo14F Gen1`**, keeping **`MRR1Plus`** exclusively for `VW372` Golf 7 units (`5Q0 907 572 A..K`, `EV_ACCMRRBoschVW372`, `MRR1 VW MQB`, `SecNv` marker `0x10`), and extended `mrr_support_info` matching for `MQBJ428` system names.
+
+## 2.3.0-rc25 — 2026-12-10
+
+> [!WARNING]
+> **🇷🇺 Релиз-кандидат `2.3.0-rc25` — тестовая сборка ветки `2.3.0`, не основной релиз.**
+> Для повседневной работы со шлюзом `19 J533` оставайтесь на стабильном **[`v2.2.1a`](https://github.com/perkthefox/mqb_contitool/releases/latest)**. Все изменения ветки `2.3.0` и чеклист обкатки отслеживаются в **[PR #58](https://github.com/perkthefox/mqb_contitool/pull/58)**.
+>
+> **🇬🇧 Release Candidate `2.3.0-rc25` — preview build of the `2.3.0` branch, not the stable release.**
+> For daily `19 J533` gateway work, stay on stable **[`v2.2.1a`](https://github.com/perkthefox/mqb_contitool/releases/latest)**. Full `2.3.0` tracking and stabilization checklist live in **[PR #58](https://github.com/perkthefox/mqb_contitool/pull/58)**.
+
+### 🇷🇺 Что нового в `2.3.0-rc25` (поверх `2.3.0-rc24`)
+- **`19 J533` RAM-Bridge — передача на `ch2` (`Extended CAN`, радары `13 ACC`) и валидация до входа в загрузчик (#309):**
+  - В апплет `build_j533_can_bridge_applet` добавлена полная заводская инициализация `Port_GstConfiguration` для портов `P0, P1, P8, P9, P11, P12, P18, P20`, включая **`P12_0 = CAN2TX`** (`PMC12=0x0001, PM12=0xFFF8, PIS12=0x0005`), отсутствие которой переводило `RS-CAN ch2` в `B0ERR` при передаче кадров на радары `13 ACC`.
+  - В `J533CanBridge.start()` сборка апплета и проверка лимита `build_loader_packet` теперь выполняются до перевода шлюза в `FBL / RAM-Loader`.
+- **`13 ACC MRR` (Bosch Gen 1 / Gen 2) — прошивка Gen 2, быстрое чтение `0x77E` на D-PDU RawMode и `CAN Hacker` (#309):**
+  - Исправлен адрес таймштампа `sbc_last_tb_addr` внешнего сторожевого таймера Bosch SBC Window-Watchdog во всех четырёх профилях `MPC5675K` Gen 2 (`0682: 0x40016EF8`, `X720: 0x400176F0`, `0771: 0x40017C78`, `0780: 0x40017C90` — ранее смещение `+0x70` указывало на таймштамп планировщика ОС и приводило к сбросу радара на старте записи сектора).
+  - В драйвере быстрого чтения `0x77E` (`mrr_build_fast_read_ram_driver`) маскируются все 64 почтовых ящика `FlexCAN_A` (`IMASK1 = 0`, `IMASK2 = 0`), соблюдается порядок перевода `MB31.CS → TX INACTIVE` перед записью `MB31.ID` на входе и выходе, а длительность одной пачки в `Can_RxIsr` ограничена безопасным окном SBC (`24` кадра / `192 Б` на Gen 2, `48` кадров / `384 Б` на Gen 1).
+  - Разрешено быстрое чтение `0x77E` (`~25–27 КиБ/с`) на адаптерах **D-PDU в RawMode** (`every_id_raw=True`, VAS 6154A / VNCI) с ротацией TX-очереди и автоматическим откатом на `XCP SHORT_UPLOAD` при `can.CanError` / таймауте.
+  - В `CanHackerBus` размер приёмного буфера `usbser.sys` увеличен до `256 КиБ` с мгновенным дочитыванием хвоста пачки после пробуждения `read(1)`.
+- **`13 ACC ARS4B` (`2Q0 907 572`) — запись ключей `IKA / GFA` без `7F 2E 21`, профиль `0401` и подавление ошибок CP:**
+  - Добавлен проверенный профиль прошивки **`0401` (`2Q0907572AC`, `FL_2Q0907572AC_0401___S.odx`)**.
+  - Устранён отказ `UDS 7F 2E 21` (`busyRepeatRequest` при `KS_Ready = 0`) при записи `IKA (0x00BE)` и `GFA (0x00BD)` на радарах с `CP OFF`: на уже прошитых блоках `can_ars4b_write_keys` автоматически разблокирует `CP_IsInitialized` (`cp_block_ram + 0x0C = 1`) по XCP (включая автоматический подъём RAM-моста `J533` за шлюзом и выход из аппаратного `uds_session` на D-PDU) без перепрошивки, а новые патчи с `CP OFF` сразу возвращают `CP_IsInitialized() = 1` со старта.
+  - В GUI и CLI (`--suppress-cp-errors`) добавлено опциональное подавление ошибок автомата CP (`U110000`, `U110100`, `U111400`) для всех 15 версий ПО `0155..0401`, `P380`, `X371..X390`.
+- **`17 FPK_E / AID` — защита области `ICU-S2 SHE` (`0xF800..0xFFFF`) при записи DataFlash (#312):**
+  - На панелях RH850 с активным модулем `ICU-S2` (`ICUSD`, в т.ч. `83A920800B SW 4192`) верхние 2 КиБ DataFlash (`0xF800..0xFFFF`, выше потолка `992` блоков `R_FDL`) исключены из ложной маски `BCST`, `tail_diff_128_offsets` и erase-only заданий `FACI`, а при аппаратной блокировке `ERSERR / PRGERR` на `>= 0xF800` безопасно пропускаются без срыва восстановления панели.
+
+### 🇬🇧 What's New in `2.3.0-rc25` (since `2.3.0-rc24`)
+- **`19 J533` RAM-Bridge — `ch2` (`Extended CAN`, `13 ACC` radars) TX pinmux & pre-loader validation (#309):**
+  - Replays the complete stock `Port_GstConfiguration` across Ports `0, 1, 8, 9, 11, 12, 18, 20` in `build_j533_can_bridge_applet`, including **`P12_0 = CAN2TX`** (`PMC12=0x0001, PM12=0xFFF8, PIS12=0x0005`), fixing `RS-CAN ch2` `B0ERR` TX failures on `13 ACC` radars.
+  - Pre-builds and validates the bridge loader packet in `J533CanBridge.start()` before entering `FBL / RAM-Loader`.
+- **`13 ACC MRR` (Bosch Gen 1 / Gen 2) — Gen 2 flashing, D-PDU RawMode `0x77E` fast-read & `CAN Hacker` burst buffering (#309):**
+  - Corrected `sbc_last_tb_addr` to the real Bosch SBC Window-Watchdog timestamp across all four `MPC5675K` Gen 2 profiles (`0682: 0x40016EF8`, `X720: 0x400176F0`, `0771: 0x40017C78`, `0780: 0x40017C90`), preventing SBC watchdog resets during sector flashing.
+  - Hardened `mrr_build_fast_read_ram_driver` to mask all 64 `FlexCAN_A` mailboxes (`IMASK1 = 0`, `IMASK2 = 0`), deactivate `MB31.CS` before changing `MB31.ID` on both entry and restore, and cap `Can_RxIsr` burst duration (`24` frames / `192 B` on Gen 2, `48` frames / `384 B` on Gen 1) inside the SBC open window.
+  - Enabled `0x77E` fast-read (`~25–27 KiB/s`) over **D-PDU RawMode** (`every_id_raw=True`, VAS 6154A / VNCI) with TX queue recycling and automatic `SHORT_UPLOAD` fallback on `can.CanError` / timeouts, and enlarged `CanHackerBus` `usbser.sys` RX buffer to `256 KiB` with wakeup burst draining.
+- **`13 ACC ARS4B` (`2Q0 907 572`) — `IKA / GFA` writing without `7F 2E 21`, `0401` profile & CP fault suppression:**
+  - Added verified profile **`0401` (`2Q0907572AC`, `FL_2Q0907572AC_0401___S.odx`)**.
+  - Resolved `UDS 7F 2E 21` (`busyRepeatRequest`, `KS_Ready = 0`) when writing `IKA (0x00BE)` / `GFA (0x00BD)` on `CP OFF`-patched units: `can_ars4b_write_keys` automatically readies `CP_IsInitialized` (`cp_block_ram + 0x0C = 1`) live over XCP (auto-upgrading to the `J533` RAM-bridge behind a gateway or exiting D-PDU `uds_session`) without reflashing, while newly patched `CP OFF` images return `CP_IsInitialized() = 1` on boot.
+  - Added optional CP automaton fault-code suppression (`U110000`, `U110100`, `U111400`) in both GUI and CLI (`--suppress-cp-errors`) across all 15 SW builds (`0155..0401`, `P380`, `X371..X390`).
+- **`17 FPK_E / AID` — `ICU-S2 SHE` DataFlash region (`0xF800..0xFFFF`) protection (#312):**
+  - Protects the top 2 KiB of DataFlash (`0xF800..0xFFFF`, above the 992-block `R_FDL` ceiling) reserved for `ICU-S2 SHE` on `ICUSD`-enabled RH850 clusters (such as `83A920800B SW 4192`), preventing false `BCST` masking, `tail_diff_128_offsets` spillover, and `ERSERR` aborts during DataFlash backup restoration.
+
+## 2.3.0-rc24 — 2026-12-10
+
+> [!WARNING]
+> **🇷🇺 Релиз-кандидат `2.3.0-rc24` — тестовая сборка ветки `2.3.0`, не основной релиз.**
+> Для повседневной работы со шлюзом `19 J533` оставайтесь на стабильном **[`v2.2.1a`](https://github.com/perkthefox/mqb_contitool/releases/latest)**. Все изменения ветки `2.3.0` и чеклист обкатки отслеживаются в **[PR #58](https://github.com/perkthefox/mqb_contitool/pull/58)**.
+>
+> **🇬🇧 Release Candidate `2.3.0-rc24` — preview build of the `2.3.0` branch, not the stable release.**
+> For daily `19 J533` gateway work, stay on stable **[`v2.2.1a`](https://github.com/perkthefox/mqb_contitool/releases/latest)**. Full `2.3.0` tracking and stabilization checklist live in **[PR #58](https://github.com/perkthefox/mqb_contitool/pull/58)**.
+
+### 🇷🇺 Что нового в `2.3.0-rc24` (поверх `2.3.0-rc23`)
+- **`13 ACC ARS4B` и `19 J533` RAM-Bridge — опрос радара за шлюзом и холодное пробуждение с Bus-Sleep (#305):**
+  - В `can_ars4b_status` при работе через шлюз `J533` паспорт (`22 F187 / F189 / 0600`), ошибки DTC (`19 02 FF`), статус `CP / SWaP / VCRN` (`22 3C00 / 3C0A`) и проверка шлюза XCP (`27 03/04 → 2E 51CC 01`) теперь всегда выполняются сначала по штатной UDS-маршрутизации `J533` без перезапуска шлюза. На стоковых серийных (`не-X`) прошивках (`0233`, `0397` и др., где XCP закрыт заводом `0x2345`) RAM-мост при открытии карточки радара не запускается, а при открытом XCP (`X390` или патченное ПО) любая ошибка моста мягко деградирует до UDS-данных и всё равно открывает карточку радара.
+  - В апплете прозрачного RAM-моста `build_j533_can_bridge_applet` (RH850/F1L `RSCAN0`) исправлена проверка готовности TX-буферов (`TMSTSp & 0x09` = `TMTRM | TMTSTS == 0` вместо только `TMTSTS`) и повторная подача `TMTAR` (`TMCp = 2`) через границу ACK-ошибки, благодаря чему кадры пробуждения больше не отбрасываются в паузах между повторами, пока одиночный спящий блок на подшине холодно стартует без `ACK`.
+  - Добавлены пакетное пробуждение `send_wake_burst()` (`~660 мс` циклических `0x17F00010` `NMH_Gateway` + `0x1B000010` + `0x3C0` `KL15`, перекрывающих холодный старт `S32R274` и `500 мс` окно `EcuM WakeupValidation`), опрос `10 03` / `22 F187` и периодическая синхронная подпитка `NMH` раз в `0,75 с` во время сеансов через RAM-мост.
+- **`17 Kombi VDD` — защита `KL15` перед `2E FD E3`, восстановление стертого `EEL 0x0063` и профиль `5F0920861` (#303):**
+  - Добавлена обязательная проверка `KL15=ON` перед любым `2E FD E3` (запуск `0x3C0` keepalive на прямом CAN и предпроверка активной ошибки `U140500` на `19 J533` при работе за шлюзом), барьер готовности миграции сектора EEL (`0xEF000100`) после `2E FD E3` и быстрый выход из `7F 3D 10` (`≤ 2` попыток вместо 11-минутного цикла) с пошаговой инструкцией по `KL15`.
+  - Реализовано автоматическое восстановление панелей с обнулённым/стёртым блоком ключей `EEL 0x0063` как до перезагрузки (`FF×16`), так и после перезагрузки на резервных ROM-ключах `SL6 / SL7` (`FD11 ID 0300000007013f003110090008d004`) с прямой записью `EEL` через `2E FD11 0A 00` и повторной авторизацией `SL 7` при сбросе сессии `10 60`.
+  - В список проверенных панелей добавлена **`5F0920861` (`SEAT Kombi MQB V850E2 ПО 2210`, дамп `8 321 Б`)**.
+
+### 🇬🇧 What's New in `2.3.0-rc24` (since `2.3.0-rc23`)
+- **`13 ACC ARS4B` & `19 J533` RAM-Bridge — gateway status routing & cold Bus-Sleep wakeup (#305):**
+  - `can_ars4b_status` behind a `J533` gateway now reads the UDS passport (`22 F187 / F189 / 0600`), DTCs (`19 02 FF`), `CP / SWaP / VCRN` (`22 3C00 / 3C0A`), and probes the `2E 51CC 01` XCP gate over native `J533` UDS routing first without rebooting the gateway. Factory XCP-locked stock series (`non-X`) firmwares (`0233`, `0397`, etc.) skip the RAM-bridge completely during **Read ECU**, while unlocked/patched units enter the bridge only for Step 3 and degrade gracefully to UDS data if 29-bit XCP cannot be reached.
+  - Fixed RH850/F1L `RSCAN0` TX-buffer readiness polling in `build_j533_can_bridge_applet` (`TMSTSp & 0x09` = `TMTRM | TMTSTS == 0` instead of `TMTSTS` bit 0 alone) and re-asserted `TMTAR` (`TMCp = 2`) across ACK-error boundaries so wakeup frames are never dropped while a solo sleeping sub-bus ECU cold-boots without ACKing.
+  - Added `send_wake_burst()` (`~660 ms` of paced `0x17F00010` `NMH_Gateway` + `0x1B000010` + `0x3C0` `KL15` frames covering `S32R274` cold-boot and the `500 ms` `EcuM WakeupValidation` window), `10 03` / `22 F187` bridge probing, and `0.75 s` synchronous `NMH` keepalive refresh across bridged XCP/UDS sessions.
+- **`17 Kombi VDD` — pre-`2E FD E3` `KL15` guard, wiped-`EEL 0x0063` virgin ROM-key recovery & `5F0920861` support (#303):**
+  - Enforces `KL15=ON` before issuing `2E FD E3` (`0x3C0` keepalive on direct CAN, active `U140500` check on `19 J533` behind a gateway), waits for EEL sector-migration idle (`0xEF000100`) after `2E FD E3`, and fails fast on repeated `7F 3D 10` (`≤ 2` retries instead of 11 min) with clear `KL15` recovery steps.
+  - Automatically recovers clusters with wiped `EEL 0x0063` both pre-reboot (`FF×16`) and post-reboot on virgin ROM `SL6 / SL7` fallback keys (`FD11 ID 0300000007013f003110090008d004`), writing `EEL` blocks via `2E FD11 0A 00` and re-authenticating `SL 7` after `10 60` session drops.
+  - Added **`5F0920861` (`SEAT Kombi MQB V850E2 SW 2210`, `8,321 B` dump)** to verified profiles.
+
+## 2.3.0-rc23 — 2026-12-10
+
+> [!WARNING]
+> **🇷🇺 Релиз-кандидат `2.3.0-rc23` — тестовая сборка ветки `2.3.0`, не основной релиз.**
+> Для повседневной работы со шлюзом `19 J533` оставайтесь на стабильном **[`v2.2.1a`](https://github.com/perkthefox/mqb_contitool/releases/latest)**. Все изменения ветки `2.3.0` и чеклист обкатки отслеживаются в **[PR #58](https://github.com/perkthefox/mqb_contitool/pull/58)**.
+>
+> **🇬🇧 Release Candidate `2.3.0-rc23` — preview build of the `2.3.0` branch, not the stable release.**
+> For daily `19 J533` gateway work, stay on stable **[`v2.2.1a`](https://github.com/perkthefox/mqb_contitool/releases/latest)**. Full `2.3.0` tracking and stabilization checklist live in **[PR #58](https://github.com/perkthefox/mqb_contitool/pull/58)**.
+
+### 🇷🇺 Что нового в `2.3.0-rc23` (поверх `2.3.0-rc22`)
+- **`13 ACC ARS4B` (Continental `2Q0 907 572`, NXP `S32R274` PowerPC `e200z7` VLE) — полная поддержка радара в GUI и CLI:**
+  - Работа напрямую по Extended CAN (`0x757 → 0x7C1` UDS, `0x1BFEBA00 → 0x1BFEBA01` 29-бит XCP) и через прозрачный **RAM-мост `19 J533`** (`ch3 ↔ ch2` с автопоиском подшины `ch2 / ch1 / ch0 / ch4 / ch5`, удержанием `S3_Server` и поддержкой `VAS 6154 / VNCI` в D-PDU RawMode + аппаратный ISO-TP `0x757/0x7C1`).
+  - Поддержка всей линейки прошивок `2Q0 907 572` (`0155..0397`, `P380`, `X371..X390`): деактивация Component Protection (`CP OFF`), 4-групповая активация функций `SWaP / FeC` (`1000900x..1000930x` — `ACC High 210 Stop&Go`, `pACC`, `TJA`, `AWV` с защитой пешеходов и велосипедистов), пересчёт CRC-32 и снятие автоблокировки XCP (`0x51CC` / `0x2345`).
+  - Быстрое чтение памяти по 240-байтному `XCP UPLOAD (0xF5)` (с авто-переходом в `VFBL` на старых ревизиях) и ускоренная UDS-запись `TransferData (0x36)` блоками по `4093 Б` со встроенным подписанным драйвером `DB_30`, парной прошивкой калибровок `DB_51` из `.odx / .frf` (предотвращает ошибку `B200087`) и автоматическим открытием `Launch-Gate` (`NvM блок 6`).
+  - Работа со стоковыми серийными (`не-X`) прошивками с закрытым XCP (`0x2345`): чтение статуса `CP`, лицензий `SWaP/FeC` и `VCRN` по чистому UDS (`22 3C00 / 3C0A`), прямая расшифровка ключей `IKA / GFA / KS_META` из `K_NVM (0x00F9D3DD)` и кластеров `AUTOSAR FEE (0x00808000..0x00817FFF)` с проверкой `CRC-16` через `VFBL`, прошивка заводских `.odx / .frf` по UDS без XCP, явный выбор пользователем инженерного `X-ODX` для открытия XCP и полная база **461 кода DTC ODIS** (`EV_ACCMRRCONTIVW376`).
+- **`2B ELV` (Marquardt `EV_ELVMarqMQBA0` на ST `SPC560D`: `3Q0 905 861 B/C`, `2Q0 905 861`, `ПО 0020`) — безопасное чтение `64 КБ DataFlash`:**
+  - Автораспознавание платформы `SPC560D` против `Renesas V850` по UDS-паспорту до любых чтений памяти (исключён сброс `Machine Check` при обращении к `0xFF200000` на `ПО 0020`), вычитка 4 банков `DataFlash` (`0x00800000..0x0080FFFF`, `64 КБ`) по `0x1BFD8A0B/0A` (напрямую и через RAM-мост `J533`) и оффлайн/онлайн инспектор записей `C90FL_EEE`.
+- **`17 FPK_E / AID` — восстановление приборок со стёртым `DataFlash` (#302) и сборка без `UPX`:**
+  - Добавлено восстановление профиля ПО (`4192`, `83a` и др.) из выбранного бэкапа `Dflash.bin` / `fpke_report.json` и автоподбор смещения возврата стека при пустых `22 F187 / F189` после прерванной записи `DataFlash` (#302), учтён `120 МГц` заголовок пула `FDL`, а в `scripts/build_release.py` включён флаг `--noupx` для исключения ложных срабатываний антивирусов.
+
+### 🇬🇧 What's New in `2.3.0-rc23` (since `2.3.0-rc22`)
+- **`13 ACC ARS4B` (Continental `2Q0 907 572`, NXP `S32R274` PowerPC `e200z7` VLE) — full Desktop GUI & CLI radar support:**
+  - Works over direct Extended CAN (`0x757 → 0x7C1` UDS, `0x1BFEBA00 → 0x1BFEBA01` 29-bit XCP) and through the **`19 J533` transparent RAM-Bridge** (`ch3 ↔ ch2` with `ch2 / ch1 / ch0 / ch4 / ch5` sub-bus auto-discovery, `S3_Server` keep-awake, and `VAS 6154 / VNCI` D-PDU RawMode + hardware ISO-TP `0x757/0x7C1`).
+  - Covers the entire `2Q0 907 572` firmware lineup (`0155..0397`, `P380`, `X371..X390`): Component Protection defeat (`CP OFF`), 4-group `SWaP / FeC` feature activation (`1000900x..1000930x` — `ACC High 210 Stop&Go`, `pACC`, `TJA`, `AWV` pedestrian/cyclist protection), CRC-32 recalculation, and XCP gate unlock (`0x51CC` / `0x2345` relock bypass).
+  - Fast 240-byte `XCP UPLOAD (0xF5)` memory dumps (with automatic `VFBL` speed upgrade on older revisions) and high-speed `4,093 B` UDS `TransferData (0x36)` programming using the built-in signed `DB_30` flash driver, paired `DB_51` calibration flashing from `.odx / .frf` (preventing `B200087`), and automatic `Launch-Gate` (`NvM block 6`) queuing.
+  - Full handling of factory XCP-locked (`0x2345`) series (`non-X`) firmwares: non-intrusive UDS `CP / FeC / VCRN` status (`22 3C00 / 3C0A`), direct `VFBL` decryption of `IKA / GFA / KS_META` from `K_NVM (0x00F9D3DD)` + `AUTOSAR FEE (0x00808000..0x00817FFF)` with `CRC-16` verification, pure-UDS signed `.odx / .frf` flashing, explicit user-selected `X-ODX` XCP unlock, and **461 ODIS DTC definitions** (`EV_ACCMRRCONTIVW376`).
+- **`2B ELV` (Marquardt `EV_ELVMarqMQBA0` on ST `SPC560D`: `3Q0 905 861 B/C`, `2Q0 905 861`, `SW 0020`) — safe `64 KB DataFlash` readout:**
+  - Identifies `SPC560D` vs `Renesas V850` units via UDS before touching memory (preventing `Machine Check` resets on `0xFF200000`), dumps all four 16 KB `DataFlash` blocks (`0x00800000..0x0080FFFF`, `64 KB`) over `0x1BFD8A0B/0A` (direct and via `J533` RAM-Bridge), and adds a `C90FL_EEE` record inspector.
+- **`17 FPK_E / AID` — erased-`DataFlash` cluster recovery (#302) & `--noupx` release packaging:**
+  - Recovers the exact `sw_profile` (`4192`, `83a`, etc.) from a selected backup `Dflash.bin` / `fpke_report.json` with automatic saved-return stack probing when live `22 F187 / F189` DIDs are blank after an interrupted erase (#302), recognizes `120 MHz` `FDL` pool headers, and passes `--noupx` in `scripts/build_release.py` to avoid false-positive AV flags.
+
+## 2.3.0-rc22 — 2026-12-07
+
+> [!WARNING]
+> **🇷🇺 Релиз-кандидат `2.3.0-rc22` — тестовая сборка ветки `2.3.0`, не основной релиз.**
+> Для повседневной работы со шлюзом `19 J533` оставайтесь на стабильном **[`v2.2.1a`](https://github.com/perkthefox/mqb_contitool/releases/latest)**. Все изменения ветки `2.3.0` и чеклист обкатки отслеживаются в **[PR #58](https://github.com/perkthefox/mqb_contitool/pull/58)**.
+>
+> **🇬🇧 Release Candidate `2.3.0-rc22` — preview build of the `2.3.0` branch, not the stable release.**
+> For daily `19 J533` gateway work, stay on stable **[`v2.2.1a`](https://github.com/perkthefox/mqb_contitool/releases/latest)**. Full `2.3.0` tracking and stabilization checklist live in **[PR #58](https://github.com/perkthefox/mqb_contitool/pull/58)**.
+
+### 🇷🇺 Что нового в `2.3.0-rc22` (поверх `2.3.0-rc21`)
+- **`17 FPK_E` — официальная поддержка `83A920800B` (`ПО 4192`) и маршрутизация поколений `4xxx / 5xxx / 6xxx` (#251, #272):**
+  - Добавлен проверенный по дампу `Cflash.bin` профиль **`SW 4192`** (`83A920800B`), устраняющий отказ записи DataFlash (`Unexpected saved return`) на этой ревизии ПО.
+  - Исправлена маршрутизация поколений прошивок `41xx / 42xx–43xx / 5xxx / 6xxx` (ранее для некоторых номеров деталей выбирался старый профиль `1703` вместо `4193 / 4320 / 5400 / 83a`), а при отказе `UDS 0x23` (`7F 23 33`) на неподтверждённой ревизии ПО выводится понятная диагностика.
+- **`17 Kombi VDD` — ожидание 10-минутного таймера `FD11` и новые проверенные панели (#255, #257, #258, #259, #260):**
+  - Таймаут ожидания `2E FD11 0E` теперь динамически продлевается (до `750 с`), пока штрафной таймер панели активно отсчитывает секунды вниз — стандартная 10-минутная (`600 с`) блокировка больше не обрывается на `180 с`.
+  - В список официально проверенных панелей `17 Kombi VDD` добавлены **`5G1920958A` (`ПО 6420`)**, **`5NA920850B` (`ПО 0310`)**, **`5G1920895B / 5G1920985B` (`ПО 4191`)** и **`5G1920840A / 5G1920940A` (`ПО 6420`)** вместе с их адресами буферов NvM в ОЗУ.
+- **`19 Gateway J533` — устойчивость записи `FACI`, прошивка `FRF` на кросс-прошитых блоках `3Q0`, `SWaP` после `ZDC` и окно восстановления (#214, #217, #268, #270):**
+  - При сбросе приёма пакета заводским RAM-Loader по межфреймовому таймауту `~150 мс` (`0300020001`, до запуска FACI) добавлена автоматическая пересинхронизация и повтор отправки пакета (#268).
+  - Для кросс-прошитых шлюзов внутри семейства `3Q0907530*` (например, ПО `3Q0907530AR 5504` на железе `F191=3Q0907530E / HW 524`) несовпадение `F191/F1A3` переведено в подтверждаемое предупреждение, что позволяет перепрошить `FRF` с нулевым серийником в `F15B` и открыть вход в RAM-Loader (#270); чужие платформы (`5Q0907530` и др.) по-прежнему жёстко блокируются.
+  - Чтение статуса функций `SWaP` (`22 3C 00`) автоматически повторяет запрос при `NRC 0x21` (`busyRepeatRequest`) сразу после записи параметрии `ZDC` (#217).
+  - Окно **«Залить бэкап в блок»** корректно пропускает read-only дампы `Eeprom.bin` и `Opbt.bin` без ошибки `KeyError: 'eeprom'` (#214).
+- **`09 BCM` — поддержка `5Q0937086AJ` (`ПО 0112`) и резервный триггер `80 01` (#169):**
+  - Номер `5Q0937086AJ` добавлен в профиль `s_0112`, а при отклонении нулевого триггера `80 01` с кодом `7F 80 01 35` выполняется автоматический повтор с шифрованием под текущий `GFA` из ОЗУ.
+
+### 🇬🇧 What's New in `2.3.0-rc22` (since `2.3.0-rc21`)
+- **`17 FPK_E` — official `83A920800B` (`SW 4192`) profile & `4xxx / 5xxx / 6xxx` generation routing (#251, #272):**
+  - Added a dedicated, `Cflash.bin`-verified **`SW 4192`** (`83A920800B`) profile resolving `Unexpected saved return` during DataFlash writes.
+  - Fixed SW-generation profile selection for `41xx / 42xx–43xx / 5xxx / 6xxx` revisions (preventing fallback to `1703`) and replaced raw `7f2333` errors on unverified firmware with a clear diagnostic message.
+- **`17 Kombi VDD` — live 10-minute `FD11` countdown extension & newly verified clusters (#255, #257, #258, #259, #260):**
+  - `_wait_fd11_timer_ready` now dynamically extends the wait window (up to `750 s`) while `2E FD11 0E` is actively counting down, allowing VAG's standard 10-minute (`600 s`) lockout timer to finish cleanly instead of aborting at `180 s`.
+  - Added official verified support and NvM staging buffer addresses for **`5G1920958A` (`SW 6420`)**, **`5NA920850B` (`SW 0310`)**, **`5G1920895B / 5G1920985B` (`SW 4191`)**, and **`5G1920840A / 5G1920940A` (`SW 6420`)**.
+- **`19 Gateway J533` — `FACI` packet retry, cross-flashed `3Q0` `FRF` override, post-`ZDC` `SWaP` retry & Restore dialog fix (#214, #217, #268, #270):**
+  - Automatically re-syncs and retries RAM-Loader packet uploads if a `>150 ms` host OS/USB stall triggers `0300020001` before FACI runs (#268).
+  - Allows user-confirmed `FRF / ODX` flashing across `3Q0907530*` hardware revisions (e.g. `3Q0907530AR SW 5504` on `F191=3Q0907530E / HW 524`) to clear non-zero ODIS `F15B` tester serials while keeping non-`3Q0907530` hardware strictly blocked (#270).
+  - Retries `UDS 22 3C 00` on `NRC 0x21` (`busyRepeatRequest`) right after `ZDC` dataset commits (#217) and skips read-only `Eeprom.bin` / `Opbt.bin` files cleanly in `RestoreDialog` (#214).
+- **`09 BCM` — `5Q0937086AJ` (`SW 0112`) & encrypted `80 01` trigger fallback (#169):**
+  - Added `5Q0937086AJ` to profile `s_0112` and added an automatic GFA-encrypted `80 01` retry when a zero-payload trigger is rejected with `7F 80 01 35`.
+
 ## 2.3.0-rc21 — 2026-12-05
 
 > [!WARNING]

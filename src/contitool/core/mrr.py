@@ -1,7 +1,8 @@
-"""MQB 13 ACC Radar / J428 (Bosch MRR1Plus 3Q0 & MRRevo14F 5Q0/3QF) offline & cryptographic core.
+"""MQB 13 ACC Radar / J428 (Bosch MRRevo14F Gen1 3Q0 & Gen2 5Q0/3QF) offline & cryptographic core.
 
 Hardware & firmware references:
-  - MRR1Plus (3Q0 907 572 A/B/C, SW 0130/0192/0194/0196): NXP MPC5674K (e200z7d VLE, 1.5 MiB CFlash, 64 KiB DFlash, 384 KiB SRAM).
+  - MRRevo14F Gen1 (3Q0 907 572 A/B/C, SW 0130/0192/0194/0196, 2015-2019 Passat / Superb; not the older
+    VW372 MRR1Plus Golf radar): NXP MPC5674K (e200z7d VLE, 1.5 MiB CFlash, 64 KiB DFlash, 384 KiB SRAM).
   - MRRevo14F (3QF 907 561 D SW 0682, 5Q0 907 572 M/R/S SW X720/0771/0780): NXP MPC5675K (2.0 MiB CFlash, 64 KiB DFlash, 512 KiB SRAM).
   - Diagnostics: UDS ISO-TP 0x757 -> 0x7C1 (Extended CAN, J533 RSCAN0 channel 2).
   - Calibration / Memory: ASAM XCP on CAN 0x1BFEBA00 -> 0x1BFEBA01 (29-bit Extended ID), Fast CAN burst 0x77E.
@@ -10,13 +11,14 @@ Hardware & firmware references:
 from __future__ import annotations
 
 import base64
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 import dataclasses
 from functools import lru_cache
 import hashlib
 import io
 import re
 import struct
+import time
 import xml.etree.ElementTree as ET
 import zipfile
 import zlib
@@ -28,8 +30,9 @@ from contitool.core.bcm import (
     bcm_build_cp_key_container,
     bcm_unpack_cp_key_container,
 )
-from contitool.core.crypto import rsassa_pkcs1_v15_verify
-from contitool.i18n import tr
+from contitool.core.constants import PKCS1_DIGESTINFO_SHA1
+from contitool.core.crypto import build_signed_fsc, rsassa_pkcs1_v15_sign, rsassa_pkcs1_v15_verify
+from contitool.i18n import source_pair, source_text, tr
 
 # ── CAN & UDS Identifiers ───────────────────────────────────────────────────
 MRR_UDS_TX_ID = 0x757
@@ -65,6 +68,25 @@ MRR_SWAP_VCRN_DID = 0x3C0A      # RO, 5 B: bound SWaP/FES VCRN (FF*5 = virgin)
 MRR_SWAP_STATUS_ACTIVE = 0x4F   # VW SWaP-SF v1.6 active mask (0x4F or 0xFF)
 MRR_GEN2_RSA_DEV_PREFIX = bytes.fromhex("9c4773ec8dbbb844")     # X720 Entwicklungsschluessel
 MRR_GEN2_RSA_SERIES_PREFIX = bytes.fromhex("c2f72f35535ee217")  # 0771/0780 Serienschluessel
+
+MRR_GEN1_SWAP_STOCK_MODULUS = bytes.fromhex(
+    "c9378a2780d82c8d73bcdc20e79c7cd09f3a9eee13ab538e4be5965c6bc29ecc"
+    "511300e51a816f286b3d28b89bd9803713bb547369965b5fd2c83a8ef0694340"
+    "de8eb4f4b16aa1c306f3bcf85e8bd2e1047e134a72cf2c3b528e857372454a66"
+    "7a019ad2c6e1dd6ebdc7af9504bbbac2e547d4589c8c57d999b2e2acb381236f"
+)
+MRR_GEN2_SWAP_SERIES_MODULUS = bytes.fromhex(
+    "c2f72f35535ee217a577db79fd19af44a360ab15caa55ef945cd6f1ef6a2be4e"
+    "8d2864cf1c34c7c916dede67b5573900c25357b6fb19a14140a0f5b260c01801"
+    "6dc78eb5028363e2bad428dd9622fdd1f4878b5fecec1d9d62410b2b9f3c6b2b"
+    "ae8795d3a9b97254566c801c53405f4ecec1cd32ad835b53debaefe3d0d0b8a7"
+)
+MRR_GEN2_SWAP_DEV_MODULUS = bytes.fromhex(
+    "9c4773ec8dbbb844ef3901fa72f490b2b26b0e1aa4c067302d5c505522e5e6a3"
+    "a0b58fd8fa99690818da71b7a97462538e26c0baa4187627b6a2a9f51bd1d340"
+    "3da04b88d73105951a057f848e8313bf841a22b2c0d7ce51eab19c614bbf96ef"
+    "4f555a297f991b1bde08e0973e9ff210e3f9668a458e9fff22f114ebf5e0ba37"
+)
 
 # ── Memory Map & Driver Workspace (MPC5674K / MPC5675K) ─────────────────────
 MRR_BOOT_BASE = 0x00000000
@@ -139,7 +161,7 @@ MRR_PROFILES: dict[str, dict[str, Any]] = {
     "0130": {
         "sw": "0130",
         "unit": "3Q0907572A",
-        "family": "MRR1Plus",
+        "family": "MRRevo14F Gen1",
         "mcu": "MPC5674K",
         "odx_name": "EV_ACCBOSCHVW48X",
         "cflash_size": 0x00180000,
@@ -182,6 +204,15 @@ MRR_PROFILES: dict[str, dict[str, Any]] = {
         ),
         "swap_affected_sectors": (
             (0x00100000, 0x00040000),
+            (0x00140000, 0x00040000),
+        ),
+        "swap_rsa_key_pa": 0x00045B98,
+        "swap_rsa_stock_modulus_hex": MRR_GEN1_SWAP_STOCK_MODULUS.hex(),
+        "swap_rsa_affected_sectors": (
+            (0x00044000, 0x00004000),
+        ),
+        "swap_rsa_verify_patch": (0x00164FC4, "e60dc66f4817", "4400c66f4807"),
+        "swap_rsa_verify_affected_sectors": (
             (0x00140000, 0x00040000),
         ),
         "swap_config": {
@@ -228,7 +259,7 @@ MRR_PROFILES: dict[str, dict[str, Any]] = {
     "0192": {
         "sw": "0192",
         "unit": "3Q0907572B",
-        "family": "MRR1Plus",
+        "family": "MRRevo14F Gen1",
         "mcu": "MPC5674K",
         "odx_name": "EV_ACCBOSCHVW48X",
         "cflash_size": 0x00180000,
@@ -271,6 +302,15 @@ MRR_PROFILES: dict[str, dict[str, Any]] = {
         "swap_affected_sectors": (
             (0x00140000, 0x00040000),
         ),
+        "swap_rsa_key_pa": 0x000490F0,
+        "swap_rsa_stock_modulus_hex": MRR_GEN1_SWAP_STOCK_MODULUS.hex(),
+        "swap_rsa_affected_sectors": (
+            (0x00048000, 0x00008000),
+        ),
+        "swap_rsa_verify_patch": (0x00169D8E, "e60bc66f4817", "4400c66f4807"),
+        "swap_rsa_verify_affected_sectors": (
+            (0x00140000, 0x00040000),
+        ),
         "swap_config": {
             "generation": 1,
             "swap_main_pa": 0x00146118,
@@ -306,7 +346,7 @@ MRR_PROFILES: dict[str, dict[str, Any]] = {
     "0194": {
         "sw": "0194",
         "unit": "3Q0907572B",
-        "family": "MRR1Plus",
+        "family": "MRRevo14F Gen1",
         "mcu": "MPC5674K",
         "odx_name": "EV_ACCBOSCHVW48X",
         "cflash_size": 0x00180000,
@@ -349,6 +389,15 @@ MRR_PROFILES: dict[str, dict[str, Any]] = {
         "swap_affected_sectors": (
             (0x00140000, 0x00040000),
         ),
+        "swap_rsa_key_pa": 0x000490FC,
+        "swap_rsa_stock_modulus_hex": MRR_GEN1_SWAP_STOCK_MODULUS.hex(),
+        "swap_rsa_affected_sectors": (
+            (0x00048000, 0x00008000),
+        ),
+        "swap_rsa_verify_patch": (0x0016A036, "e60bc66f4817", "4400c66f4807"),
+        "swap_rsa_verify_affected_sectors": (
+            (0x00140000, 0x00040000),
+        ),
         "swap_config": {
             "generation": 1,
             "swap_main_pa": 0x001462F4,
@@ -384,7 +433,7 @@ MRR_PROFILES: dict[str, dict[str, Any]] = {
     "0196": {
         "sw": "0196",
         "unit": "3Q0907572C",
-        "family": "MRR1Plus",
+        "family": "MRRevo14F Gen1",
         "mcu": "MPC5674K",
         "odx_name": "EV_ACCBOSCHVW48X",
         "cflash_size": 0x00180000,
@@ -425,6 +474,15 @@ MRR_PROFILES: dict[str, dict[str, Any]] = {
             (0x00140000, 0x00040000),
         ),
         "swap_affected_sectors": (
+            (0x00140000, 0x00040000),
+        ),
+        "swap_rsa_key_pa": 0x0004915C,
+        "swap_rsa_stock_modulus_hex": MRR_GEN1_SWAP_STOCK_MODULUS.hex(),
+        "swap_rsa_affected_sectors": (
+            (0x00048000, 0x00008000),
+        ),
+        "swap_rsa_verify_patch": (0x0016A036, "e60bc66f4817", "4400c66f4807"),
+        "swap_rsa_verify_affected_sectors": (
             (0x00140000, 0x00040000),
         ),
         "swap_config": {
@@ -486,7 +544,7 @@ MRR_PROFILES: dict[str, dict[str, Any]] = {
         "xcp_dto_buffer": 0x4001A858,
         "mmu_dispatch_wrapper": 0x00099652,
         "mmu_load_single_entry": 0x00057BD8,
-        "sbc_last_tb_addr": 0x40016F68,
+        "sbc_last_tb_addr": 0x40016EF8,
         "tlb1_sram_entry": 0x04,
         "driver_control_addr": MRR_GEN2_DRIVER_CONTROL,
         "driver_address": MRR_GEN2_DRIVER_ADDRESS,
@@ -513,6 +571,15 @@ MRR_PROFILES: dict[str, dict[str, Any]] = {
         "swap_affected_sectors": (
             (0x00060000, 0x00010000),
             (0x00100000, 0x00040000),
+        ),
+        "swap_rsa_key_pa": 0x0017B898,
+        "swap_rsa_stock_modulus_hex": MRR_GEN2_SWAP_SERIES_MODULUS.hex(),
+        "swap_rsa_affected_sectors": (
+            (0x00140000, 0x00040000),
+        ),
+        "swap_rsa_verify_patch": (0x001FB40A, "e60ec66f71800001", "4400c66f71800000"),
+        "swap_rsa_verify_affected_sectors": (
+            (0x001C0000, 0x00040000),
         ),
         "swap_config": {
             "generation": 2,
@@ -581,7 +648,7 @@ MRR_PROFILES: dict[str, dict[str, Any]] = {
         "xcp_dto_buffer": 0x4001A404,
         "mmu_dispatch_wrapper": 0x0009AE16,
         "mmu_load_single_entry": 0x00058744,
-        "sbc_last_tb_addr": 0x40017760,
+        "sbc_last_tb_addr": 0x400176F0,
         "tlb1_sram_entry": 0x04,
         "driver_control_addr": MRR_GEN2_DRIVER_CONTROL,
         "driver_address": MRR_GEN2_DRIVER_ADDRESS,
@@ -608,6 +675,15 @@ MRR_PROFILES: dict[str, dict[str, Any]] = {
         "swap_affected_sectors": (
             (0x00060000, 0x00010000),
             (0x00100000, 0x00040000),
+        ),
+        "swap_rsa_key_pa": 0x0018E4E8,
+        "swap_rsa_stock_modulus_hex": MRR_GEN2_SWAP_DEV_MODULUS.hex(),
+        "swap_rsa_affected_sectors": (
+            (0x00180000, 0x00040000),
+        ),
+        "swap_rsa_verify_patch": (0x001FB412, "e60ec66f71800001", "4400c66f71800000"),
+        "swap_rsa_verify_affected_sectors": (
+            (0x001C0000, 0x00040000),
         ),
         "swap_config": {
             "generation": 2,
@@ -676,7 +752,7 @@ MRR_PROFILES: dict[str, dict[str, Any]] = {
         "xcp_dto_buffer": 0x4001AA1C,
         "mmu_dispatch_wrapper": 0x0009C922,
         "mmu_load_single_entry": 0x000599DC,
-        "sbc_last_tb_addr": 0x40017CE8,
+        "sbc_last_tb_addr": 0x40017C78,
         "tlb1_sram_entry": 0x04,
         "driver_control_addr": MRR_GEN2_DRIVER_CONTROL,
         "driver_address": MRR_GEN2_DRIVER_ADDRESS,
@@ -703,6 +779,15 @@ MRR_PROFILES: dict[str, dict[str, Any]] = {
         "swap_affected_sectors": (
             (0x00060000, 0x00010000),
             (0x00140000, 0x00040000),
+        ),
+        "swap_rsa_key_pa": 0x001927F0,
+        "swap_rsa_stock_modulus_hex": MRR_GEN2_SWAP_SERIES_MODULUS.hex(),
+        "swap_rsa_affected_sectors": (
+            (0x00180000, 0x00040000),
+        ),
+        "swap_rsa_verify_patch": (0x001FB416, "e60ec66f71800001", "4400c66f71800000"),
+        "swap_rsa_verify_affected_sectors": (
+            (0x001C0000, 0x00040000),
         ),
         "swap_config": {
             "generation": 2,
@@ -771,7 +856,7 @@ MRR_PROFILES: dict[str, dict[str, Any]] = {
         "xcp_dto_buffer": 0x4001AA3C,
         "mmu_dispatch_wrapper": 0x0009CB46,
         "mmu_load_single_entry": 0x00059B3C,
-        "sbc_last_tb_addr": 0x40017D00,
+        "sbc_last_tb_addr": 0x40017C90,
         "tlb1_sram_entry": 0x04,
         "driver_control_addr": MRR_GEN2_DRIVER_CONTROL,
         "driver_address": MRR_GEN2_DRIVER_ADDRESS,
@@ -798,6 +883,15 @@ MRR_PROFILES: dict[str, dict[str, Any]] = {
         "swap_affected_sectors": (
             (0x00060000, 0x00010000),
             (0x00140000, 0x00040000),
+        ),
+        "swap_rsa_key_pa": 0x00192B84,
+        "swap_rsa_stock_modulus_hex": MRR_GEN2_SWAP_SERIES_MODULUS.hex(),
+        "swap_rsa_affected_sectors": (
+            (0x00180000, 0x00040000),
+        ),
+        "swap_rsa_verify_patch": (0x001FB416, "e60ec66f71800001", "4400c66f71800000"),
+        "swap_rsa_verify_affected_sectors": (
+            (0x001C0000, 0x00040000),
         ),
         "swap_config": {
             "generation": 2,
@@ -921,16 +1015,21 @@ def _build_unverified_profile(
     sw: str = "UNKNOWN",
     part_number: str = "",
     is_5674k: bool = False,
+    vw372: bool = False,
 ) -> dict[str, Any]:
-    """Return a safe read-only profile descriptor for an unrecognized/unverified MRR SW version."""
+    """Return a safe read-only profile descriptor for an unrecognized/unverified MRR SW version.
+
+    `is_5674k` selects the 1.5 MiB MPC5674K layout, shared by MRRevo14F Gen1 (3Q0, EV_ACCBOSCHVW48X) and the older
+    MRR1Plus Golf radar (5Q0 907 572 A..K, EV_ACCMRRBoschVW372); `vw372` labels the latter correctly.
+    """
     cflash_size = 0x00180000 if is_5674k else 0x00200000
     sram_size = 0x00060000 if is_5674k else 0x00080000
     return {
         "sw": sw or "UNKNOWN",
         "unit": part_number or ("3Q0907572" if is_5674k else "5Q0907572"),
-        "family": "MRR1Plus" if is_5674k else "MRRevo14F",
+        "family": "MRR1Plus" if vw372 else ("MRRevo14F Gen1" if is_5674k else "MRRevo14F"),
         "mcu": "MPC5674K" if is_5674k else "MPC5675K",
-        "odx_name": "EV_ACCBOSCHVW48X" if is_5674k else "EV_ACCBOSCHVW416",
+        "odx_name": "EV_ACCMRRBoschVW372" if vw372 else ("EV_ACCBOSCHVW48X" if is_5674k else "EV_ACCBOSCHVW416"),
         "cflash_size": cflash_size,
         "boot_size": MRR_BOOT_SIZE,
         "app_base": MRR_APP_BASE,
@@ -957,6 +1056,11 @@ def _build_unverified_profile(
         "sram_auth_success_trigger_addr": None,
         "cp_affected_sectors": (),
         "swap_affected_sectors": (),
+        "swap_rsa_key_pa": None,
+        "swap_rsa_stock_modulus_hex": None,
+        "swap_rsa_affected_sectors": (),
+        "swap_rsa_verify_patch": None,
+        "swap_rsa_verify_affected_sectors": (),
         "swap_config": None,
         "patches": (),
     }
@@ -1113,10 +1217,13 @@ def mrr_detect_profile(
                     out = dict(prof)
                     out["verified"] = True
                     return out
+        img_pn = part_number.strip().upper().replace(" ", "")
+        img_5674k = len(image_bytes) in (0x150000, 0x180000)
         return _build_unverified_profile(
             sw=sw_version.strip().upper() or "UNKNOWN",
-            part_number=part_number.strip().upper().replace(" ", ""),
-            is_5674k=len(image_bytes) in (0x150000, 0x180000),
+            part_number=img_pn,
+            is_5674k=img_5674k,
+            vw372=img_5674k and img_pn.startswith("5Q0"),
         )
 
     p = passport or {}
@@ -1144,7 +1251,9 @@ def mrr_detect_profile(
             or "VW48X" in asam_odx
             or "VW372" in asam_odx
         ) and "MRREVO14F" not in sys_name and "VW416" not in asam_odx
-        return _build_unverified_profile(sw=sw or "UNKNOWN", part_number=pn, is_5674k=is_5674k)
+        # MRR1Plus (VW372) shares the MPC5674K layout with MRRevo14F Gen1 but is not a 3Q0 / VW48X unit
+        vw372 = is_5674k and not pn.startswith("3Q0") and "VW48X" not in asam_odx
+        return _build_unverified_profile(sw=sw or "UNKNOWN", part_number=pn, is_5674k=is_5674k, vw372=vw372)
 
     # Empty/initial UI state before any ECU has been polled: provide safe display metadata (unverified)
     out = dict(MRR_PROFILES["0192"])
@@ -1152,6 +1261,68 @@ def mrr_detect_profile(
     out["fast_driver_supported"] = False
     out["flash_write_supported"] = False
     return out
+
+
+MRR_RECOMMENDED_FRF_BY_MCU: dict[str, tuple[tuple[str, str], ...]] = {
+    "MPC5674K": (
+        ("0192", "3Q0907572B"),
+        ("0194", "3Q0907572B"),
+        ("0196", "3Q0907572C"),
+        ("0130", "3Q0907572A"),
+    ),
+    "MPC5675K": (
+        ("0682", "3QF907561D / 5Q0907572P"),
+        ("0771", "5Q0907572R"),
+        ("0780", "5Q0907572S"),
+        ("X720", "5Q0907572M"),
+    ),
+}
+
+
+def mrr_recommended_frf_upgrades(
+    ident_or_passport: dict[str, Any] | list[dict[str, str]] | None = None,
+    *,
+    sw_version: str = "",
+    part_number: str = "",
+) -> list[dict[str, str]]:
+    """Return compatible verified FRF/ODX target SW versions for an unverified Bosch MRR radar."""
+    p: dict[str, Any] = {}
+    if isinstance(ident_or_passport, list):
+        vals = {str(it.get("did", "")).upper(): str(it.get("value", "")).strip() for it in ident_or_passport}
+        p = {
+            "part_number": vals.get("F187") or "",
+            "hw_part_number": vals.get("F191") or "",
+            "sw_version": vals.get("F189") or "",
+            "system_name": vals.get("F197") or "",
+            "asam_odx": vals.get("F19E") or "",
+        }
+    elif isinstance(ident_or_passport, dict):
+        p = {
+            **ident_or_passport,
+            "part_number": str(ident_or_passport.get("part_number") or ident_or_passport.get("F187") or "").strip(),
+            "hw_part_number": str(
+                ident_or_passport.get("hw_part_number") or ident_or_passport.get("F191") or ""
+            ).strip(),
+            "sw_version": str(ident_or_passport.get("sw_version") or ident_or_passport.get("F189") or "").strip(),
+            "system_name": str(ident_or_passport.get("system_name") or ident_or_passport.get("F197") or "").strip(),
+            "asam_odx": str(ident_or_passport.get("asam_odx") or ident_or_passport.get("F19E") or "").strip(),
+        }
+
+    if part_number:
+        p["part_number"] = part_number.strip()
+    if sw_version:
+        p["sw_version"] = sw_version.strip()
+
+    sw = str(p.get("sw_version") or "").strip().upper()
+    if sw in MRR_PROFILES:
+        return []
+    target_mcu, platform_err = _mrr_infer_target_mcu(p)
+    if platform_err or target_mcu not in MRR_RECOMMENDED_FRF_BY_MCU:
+        return []
+    return [
+        {"sw": sw_code, "part_number": pn_desc, "mcu": target_mcu}
+        for sw_code, pn_desc in MRR_RECOMMENDED_FRF_BY_MCU[target_mcu]
+    ]
 
 
 def mrr_support_info(
@@ -1176,7 +1347,16 @@ def mrr_support_info(
             "asam_odx": vals.get("F19E") or "",
         }
     elif isinstance(ident_or_passport, dict):
-        p = dict(ident_or_passport)
+        p = {
+            **ident_or_passport,
+            "part_number": str(ident_or_passport.get("part_number") or ident_or_passport.get("F187") or "").strip(),
+            "hw_part_number": str(
+                ident_or_passport.get("hw_part_number") or ident_or_passport.get("F191") or ""
+            ).strip(),
+            "sw_version": str(ident_or_passport.get("sw_version") or ident_or_passport.get("F189") or "").strip(),
+            "system_name": str(ident_or_passport.get("system_name") or ident_or_passport.get("F197") or "").strip(),
+            "asam_odx": str(ident_or_passport.get("asam_odx") or ident_or_passport.get("F19E") or "").strip(),
+        }
 
     pn = (
         part_number
@@ -1196,10 +1376,13 @@ def mrr_support_info(
         return {
             "verified": True,
             "bosch_family": True,
+            "xcp_supported": True,
             "part_number": "",
             "sw_version": "",
             "warning": None,
             "tone": "ok",
+            "recommended_frf": [],
+            "can_upgrade_via_frf": False,
         }
 
     prof = mrr_detect_profile(p, sw_version=sw, part_number=pn)
@@ -1208,10 +1391,13 @@ def mrr_support_info(
         return {
             "verified": True,
             "bosch_family": True,
+            "xcp_supported": True,
             "part_number": pn,
             "sw_version": sw or str(prof.get("sw") or ""),
             "warning": None,
             "tone": "ok",
+            "recommended_frf": [],
+            "can_upgrade_via_frf": False,
         }
 
     bosch_family = (not alien_platform) and (
@@ -1219,37 +1405,60 @@ def mrr_support_info(
             ("3Q0907572", "3QF907572", "3QF907561", "5QF907572", "5QF907561", "5Q0907572", "5Q0907561", "561907567")
         )
         or "MRR" in sys_name
+        or "MQBJ428" in sys_name
+        or "ACCBOSCH" in sys_name.replace(" ", "")
         or asam.startswith(("EV_ACCBOSCHVW48", "EV_ACCBOSCHVW416", "EV_ACCBOSCHVW372", "EV_ACCMRRBOSCHVW372"))
     )
 
+    is_vw372 = bosch_family and (
+        prof.get("family") == "MRR1Plus"
+        or asam.startswith(("EV_ACCBOSCHVW372", "EV_ACCMRRBOSCHVW372"))
+    )
+    sw_norm = "".join(sw.split())
+    early_vw372_no_xcp = bool(is_vw372 and sw_norm.isdigit() and int(sw_norm) < 400)
+    xcp_supported = bool(bosch_family and not early_vw372_no_xcp)
+
+    recs = mrr_recommended_frf_upgrades(p, sw_version=sw, part_number=pn) if bosch_family else []
     disp_sw = str(p.get("sw_version") or p.get("F189") or sw).strip() if alien_platform else sw
     unit_fallback = asam or sys_name or "13 ACC"
-    unit_id_ru = f"{pn} (ПО {disp_sw})" if (pn and disp_sw) else (pn or (f"ПО {disp_sw}" if disp_sw else unit_fallback))
-    unit_id_en = f"{pn} (SW {disp_sw})" if (pn and disp_sw) else (pn or (f"SW {disp_sw}" if disp_sw else unit_fallback))
-    if bosch_family:
+    unit_id = (
+        tr("common.part_with_version", pn=pn, sw=disp_sw)
+        if pn and disp_sw
+        else pn or (tr("common.software_with_version", sw=disp_sw) if disp_sw else unit_fallback)
+    )
+    if early_vw372_no_xcp:
+        warning = tr("core.mrr.unit_early_vw372_no_xcp_gate", unit_id=unit_id)
+        tone = "warn"
+    elif is_vw372:
+        warning = tr("core.mrr.unit_vw372_mrr1plus_read_only_xcp", unit_id=unit_id)
+        tone = "info"
+    elif bosch_family:
         warning = tr(
-            f"Блок {unit_id_ru} официально не поддерживается для патчей CP/SWaP. "
-            "Чтение памяти по XCP, ключи IKA/GFA, диагностика и прошивка FRF доступны.",
-            f"Unit {unit_id_en} is not officially supported for CP/SWaP patches. "
-            "XCP memory reads, IKA/GFA keys, diagnostics, and FRF flashing remain available.",
+            "core.mrr.unit_unit_id_not_officially_supported_cp",
+            unit_id=unit_id,
         )
+        if recs:
+            series_recs = [r for r in recs if not r["sw"].startswith("X")] or recs
+            targets = ", ".join(f"{r['sw']} ({r['part_number']})" for r in series_recs)
+            warning = f"{warning} {tr('core.mrr.suggest_frf_upgrade', targets=targets)}"
         tone = "info"
     else:
         warning = tr(
-            f"Блок {unit_id_ru} официально не поддерживается (другая платформа радара). "
-            "Можно попробовать чтение по UDS, но XCP и прошивка Bosch MRR не подойдут.",
-            f"Unit {unit_id_en} is not officially supported (different radar platform). "
-            "You can still try UDS reading, but Bosch MRR XCP and flashing will not apply.",
+            "core.mrr.unit_unit_id_not_officially_supported_different",
+            unit_id=unit_id,
         )
         tone = "warn"
 
     return {
         "verified": False,
         "bosch_family": bosch_family,
+        "xcp_supported": xcp_supported,
         "part_number": pn,
         "sw_version": sw,
         "warning": warning,
         "tone": tone,
+        "recommended_frf": recs,
+        "can_upgrade_via_frf": bool(bosch_family and recs),
     }
 
 
@@ -1669,10 +1878,7 @@ def mrr_apply_cp_disable_patch(
     prof = mrr_get_profile(profile) if profile else mrr_detect_profile(image_bytes=image_bytes)
     if not prof.get("verified", True) or not prof.get("patches"):
         raise ValueError(
-            tr(
-                "Образ прошивки не совпадает ни с одним проверенным профилем MRR (0130, 0192, 0194, 0196, 0682, X720, 0771, 0780) — патч CP отклонён.",
-                "Firmware image does not match any verified MRR profile (0130, 0192, 0194, 0196, 0682, X720, 0771, 0780) — refusing to patch CP.",
-            )
+            tr("core.mrr.firmware_image_does_not_match_any_verified")
         )
     base = _resolve_cflash_or_app_base(image_bytes, prof)
     source_sha = hashlib.sha256(image_bytes).hexdigest()
@@ -1737,7 +1943,7 @@ def mrr_extract_cp_affected_sectors(
 
 
 # ── CodeFlash / Application Direct SWaP / FSC Activation & Inspection ───────
-# Verified directly against Bosch MRR1Plus 0192 consumers (0x0004E463 table,
+# Verified directly against Bosch MRRevo14F Gen1 0192 consumers (0x0004E463 table,
 # 0x0015893C speed cap 0x2C72=160 vs 0x6F1C=210, 0x00158998 Basis/FTS/S&G,
 # 0x001589CC ACC enable) and official VAG MRR-Paket 1..8 definitions.
 MRR_GEN1_SWAP_PACKAGES: dict[int, dict[str, Any]] = {
@@ -1746,56 +1952,56 @@ MRR_GEN1_SWAP_PACKAGES: dict[int, dict[str, Any]] = {
         "fsid": 0x10003100,
         "fsid_hex": "10003100",
         "level": 2,
-        "title_ru": "ACC Low 160 км/ч (Basis-ACC) + Front Assist (CityANB)",
-        "title_en": "ACC Low 160 km/h (Basis-ACC) + Front Assist (CityANB)",
+        "title_ru": source_text("labels.core.mrr.acc_low_160_km_h_basis_acc", "ru"),
+        "title_en": source_text("labels.core.mrr.acc_low_160_km_h_basis_acc", "en"),
     },
     1: {
         "index": 1,
         "fsid": 0x10003200,
         "fsid_hex": "10003200",
         "level": 4,
-        "title_ru": "ACC Low 160 км/ч (Follow-to-Stop) + Front Assist (CityANB)",
-        "title_en": "ACC Low 160 km/h (Follow-to-Stop) + Front Assist (CityANB)",
+        "title_ru": source_text("labels.core.mrr.acc_low_160_km_h_follow_stop", "ru"),
+        "title_en": source_text("labels.core.mrr.acc_low_160_km_h_follow_stop", "en"),
     },
     2: {
         "index": 2,
         "fsid": 0x10003300,
         "fsid_hex": "10003300",
         "level": 3,
-        "title_ru": "ACC Low 160 км/ч (Stop & Go) + Front Assist (CityANB)",
-        "title_en": "ACC Low 160 km/h (Stop & Go) + Front Assist (CityANB)",
+        "title_ru": source_text("labels.core.mrr.acc_low_160_km_h_stop_go", "ru"),
+        "title_en": source_text("labels.core.mrr.acc_low_160_km_h_stop_go", "en"),
     },
     3: {
         "index": 3,
         "fsid": 0x10003400,
         "fsid_hex": "10003400",
         "level": 1,
-        "title_ru": "Только Front Assist (CityANB), без ACC",
-        "title_en": "Front Assist (CityANB) only, no ACC",
+        "title_ru": source_text("labels.core.mrr.front_assist_cityanb_only_no_acc", "ru"),
+        "title_en": source_text("labels.core.mrr.front_assist_cityanb_only_no_acc", "en"),
     },
     4: {
         "index": 4,
         "fsid": 0x10003600,
         "fsid_hex": "10003600",
         "level": 5,
-        "title_ru": "ACC High 210 км/ч (Basis-ACC) + Front Assist (CityANB)",
-        "title_en": "ACC High 210 km/h (Basis-ACC) + Front Assist (CityANB)",
+        "title_ru": source_text("labels.core.mrr.acc_high_210_km_h_basis_acc", "ru"),
+        "title_en": source_text("labels.core.mrr.acc_high_210_km_h_basis_acc", "en"),
     },
     5: {
         "index": 5,
         "fsid": 0x10003700,
         "fsid_hex": "10003700",
         "level": 7,
-        "title_ru": "ACC High 210 км/ч (Follow-to-Stop) + Front Assist (CityANB)",
-        "title_en": "ACC High 210 km/h (Follow-to-Stop) + Front Assist (CityANB)",
+        "title_ru": source_text("labels.core.mrr.acc_high_210_km_h_follow_stop", "ru"),
+        "title_en": source_text("labels.core.mrr.acc_high_210_km_h_follow_stop", "en"),
     },
     6: {
         "index": 6,
         "fsid": 0x10003800,
         "fsid_hex": "10003800",
         "level": 6,
-        "title_ru": "ACC High 210 км/ч (Stop & Go) + Front Assist (CityANB)",
-        "title_en": "ACC High 210 km/h (Stop & Go) + Front Assist (CityANB)",
+        "title_ru": source_text("labels.core.mrr.acc_high_210_km_h_stop_go", "ru"),
+        "title_en": source_text("labels.core.mrr.acc_high_210_km_h_stop_go", "en"),
     },
 }
 
@@ -1813,54 +2019,58 @@ _MRR_GEN1_SWAP_REL_SITES: tuple[tuple[int, str, str, str], ...] = (
 MRR_GEN2_SWAP_GROUPS: tuple[dict[str, Any], ...] = (
     {
         "group_index": 0,
-        "title_ru": "Группа 0 — Базовый пакет ACC / Front Assist (1000900x)",
-        "title_en": "Group 0 — Base Package ACC / Front Assist (1000900x)",
+        "title_ru": source_text("labels.core.ars4b.group_0_base_package_acc_front_assist", "ru"),
+        "title_en": source_text("labels.core.ars4b.group_0_base_package_acc_front_assist", "en"),
         "variants": {
-            0: (0x00000000, "Отключено (без ACC)", "Disabled (no ACC)"),
-            1: (0x10009001, "10009001 · ACC Low 160 км/ч (Basis-ACC) + Front Assist (CityANB)", "10009001 · ACC Low 160 km/h (Basis-ACC) + Front Assist (CityANB)"),
-            2: (0x10009002, "10009002 · ACC Low 160 км/ч (Follow-to-Stop) + Front Assist (CityANB)", "10009002 · ACC Low 160 km/h (Follow-to-Stop) + Front Assist (CityANB)"),
-            3: (0x10009003, "10009003 · ACC Low 160 км/ч (Stop & Go) + Front Assist (CityANB)", "10009003 · ACC Low 160 km/h (Stop & Go) + Front Assist (CityANB)"),
-            6: (0x10009006, "10009006 · ACC High 210 км/ч (Basis-ACC) + Front Assist (CityANB)", "10009006 · ACC High 210 km/h (Basis-ACC) + Front Assist (CityANB)"),
-            7: (0x10009007, "10009007 · ACC High 210 км/ч (Follow-to-Stop) + Front Assist (CityANB)", "10009007 · ACC High 210 km/h (Follow-to-Stop) + Front Assist (CityANB)"),
-            8: (0x10009008, "10009008 · ACC High 210 км/ч (Stop & Go) + Front Assist (CityANB)", "10009008 · ACC High 210 km/h (Stop & Go) + Front Assist (CityANB)"),
+            0: (0x00000000, *source_pair("labels.core.ars4b.disabled_no_acc")),
+            1: (0x10009001, *source_pair("labels.core.ars4b.10009001_acc_low_160_km_h_basis")),
+            2: (0x10009002, *source_pair("labels.core.ars4b.10009002_acc_low_160_km_h_follow")),
+            3: (0x10009003, *source_pair("labels.core.ars4b.10009003_acc_low_160_km_h_stop")),
+            6: (0x10009006, *source_pair("labels.core.ars4b.10009006_acc_high_210_km_h_basis")),
+            7: (0x10009007, *source_pair("labels.core.ars4b.10009007_acc_high_210_km_h_follow")),
+            8: (0x10009008, *source_pair("labels.core.ars4b.10009008_acc_high_210_km_h_stop")),
         },
     },
     {
         "group_index": 1,
-        "title_ru": "Группа 1 — Расширения ACC: pACC / StauAssistent (1000910x)",
-        "title_en": "Group 1 — ACC Extensions: pACC / Traffic Jam Assist (1000910x)",
+        "title_ru": source_text("labels.core.ars4b.group_1_acc_extensions_pacc_traffic_jam", "ru"),
+        "title_en": source_text("labels.core.ars4b.group_1_acc_extensions_pacc_traffic_jam", "en"),
         "variants": {
-            0: (0x00000000, "Отключено", "Disabled"),
-            1: (0x10009101, "10009101 · Предиктивный круиз (pACC)", "10009101 · Predictive ACC (pACC)"),
-            2: (0x10009102, "10009102 · Ассистент движения в пробках (StauAssistent / TJA)", "10009102 · Traffic Jam Assist (StauAssistent / TJA)"),
-            3: (0x10009103, "10009103 · pACC + Ассистент пробок (StauAssistent / TJA)", "10009103 · pACC + Traffic Jam Assist (StauAssistent / TJA)"),
+            0: (0x00000000, *source_pair("labels.core.ars4b.disabled")),
+            1: (0x10009101, *source_pair("labels.core.ars4b.10009101_predictive_acc_pacc")),
+            2: (0x10009102, *source_pair("labels.core.ars4b.10009102_traffic_jam_assist_stauassistent_tja")),
+            3: (0x10009103, *source_pair(
+                "labels.core.ars4b.10009103_pacc_traffic_jam_assist_stauassistent_tja",
+            )),
         },
     },
     {
         "group_index": 2,
-        "title_ru": "Группа 2 — AWV / Защита пешеходов vFGS (1000920x)",
-        "title_en": "Group 2 — AWV / Pedestrian Protection vFGS (1000920x)",
+        "title_ru": source_text("labels.core.mrr.group_2_awv_pedestrian_protection_vfgs_1000920x", "ru"),
+        "title_en": source_text("labels.core.mrr.group_2_awv_pedestrian_protection_vfgs_1000920x", "en"),
         "variants": {
-            0: (0x00000000, "Отключено", "Disabled"),
-            1: (0x10009201, "10009201 · AWV 1, 2 (только визуальное и звуковое предупреждение)", "10009201 · AWV 1, 2 (visual & audible warning only)"),
-            2: (0x10009202, "10009202 · AWV 1, 2 (предупреждение + торможение)", "10009202 · AWV 1, 2 (warning + braking)"),
-            3: (0x10009203, "10009203 · AWV 1, 2, 3 (без защиты пешеходов)", "10009203 · AWV 1, 2, 3 (no Pedestrian Protection)"),
-            4: (0x10009204, "10009204 · AWV 1, 2, 3 + Пешеходы (vFGS)", "10009204 · AWV 1, 2, 3 + Pedestrian Protection (vFGS)"),
+            0: (0x00000000, *source_pair("labels.core.ars4b.disabled")),
+            1: (0x10009201, *source_pair("labels.core.mrr.10009201_awv_1_2_visual_audible_warning")),
+            2: (0x10009202, *source_pair("labels.core.ars4b.10009202_awv_1_2_warning_braking")),
+            3: (0x10009203, *source_pair("labels.core.ars4b.10009203_awv_1_2_3_no_pedestrian")),
+            4: (0x10009204, *source_pair("labels.core.ars4b.10009204_awv_1_2_3_pedestrian_protection")),
         },
     },
     {
         "group_index": 3,
-        "title_ru": "Группа 3 — Расширения AWV: Emergency / Поворот / Встречка (1000930x)",
-        "title_en": "Group 3 — AWV Extensions: Emergency / Turn / Oncoming (1000930x)",
+        "title_ru": source_text("labels.core.ars4b.group_3_awv_extensions_emergency_turn_oncoming", "ru"),
+        "title_en": source_text("labels.core.ars4b.group_3_awv_extensions_emergency_turn_oncoming", "en"),
         "variants": {
-            0: (0x00000000, "Отключено", "Disabled"),
-            1: (0x10009301, "10009301 · Emergency Assist", "10009301 · Emergency Assist"),
-            2: (0x10009302, "10009302 · Abbiegeassistent (ассистент поворота)", "10009302 · Turn-off Assist (Abbiegeassistent)"),
-            3: (0x10009303, "10009303 · AWV-Gegenverkehr (встречный поток)", "10009303 · Oncoming Vehicle Braking (AWV-Gegenverkehr)"),
-            4: (0x10009304, "10009304 · Abbiegeassistent + AWV-Gegenverkehr", "10009304 · Turn-off Assist + Oncoming Braking"),
-            5: (0x10009305, "10009305 · Emergency Assist + AWV-Gegenverkehr", "10009305 · Emergency Assist + Oncoming Braking"),
-            6: (0x10009306, "10009306 · Emergency Assist + Abbiegeassistent", "10009306 · Emergency Assist + Turn-off Assist"),
-            7: (0x10009307, "10009307 · Emergency + Поворот + Встречный поток (Полный)", "10009307 · Emergency + Turn-off + Oncoming (Full)"),
+            0: (0x00000000, *source_pair("labels.core.ars4b.disabled")),
+            1: (0x10009301, *source_pair("labels.radar.variant_10009301")),
+            2: (0x10009302, *source_pair("labels.core.ars4b.10009302_turn_off_assist_abbiegeassistent")),
+            3: (0x10009303, *source_pair(
+                "labels.core.ars4b.10009303_oncoming_vehicle_braking_awv_gegenverkehr",
+            )),
+            4: (0x10009304, *source_pair("labels.radar.variant_10009304")),
+            5: (0x10009305, *source_pair("labels.radar.variant_10009305")),
+            6: (0x10009306, *source_pair("labels.radar.variant_10009306")),
+            7: (0x10009307, *source_pair("labels.core.ars4b.10009307_emergency_turn_off_oncoming_full")),
         },
     },
 )
@@ -1869,8 +2079,8 @@ MRR_GEN2_SWAP_PRESETS: tuple[dict[str, Any], ...] = (
     {
         "id": "full_pacc",
         "groups": (8, 3, 4, 7),
-        "title_ru": "Максимум: ACC High (Stop & Go) + pACC + TJA + AWV+vFGS + Расш. AWV (8, 3, 4, 7)",
-        "title_en": "Maximum: ACC High (Stop & Go) + pACC + TJA + AWV+vFGS + AWV Ext. (8, 3, 4, 7)",
+        "title_ru": source_text("labels.core.mrr.maximum_acc_high_stop_go_pacc_tja", "ru"),
+        "title_en": source_text("labels.core.mrr.maximum_acc_high_stop_go_pacc_tja", "en"),
     },
     {
         "id": "acc_high_pacc",
@@ -1887,58 +2097,58 @@ MRR_GEN2_SWAP_PRESETS: tuple[dict[str, Any], ...] = (
     {
         "id": "acc_high_no_pacc",
         "groups": (8, 0, 4, 0),
-        "title_ru": "ACC High (Stop & Go) + Front Assist + AWV+vFGS без pACC (8, 0, 4, 0)",
-        "title_en": "ACC High (Stop & Go) + Front Assist + AWV+vFGS without pACC (8, 0, 4, 0)",
+        "title_ru": source_text("labels.core.mrr.acc_high_stop_go_front_assist_awv", "ru"),
+        "title_en": source_text("labels.core.mrr.acc_high_stop_go_front_assist_awv", "en"),
     },
     {
         "id": "acc_low_pacc",
         "groups": (3, 3, 4, 7),
-        "title_ru": "ACC Low (Stop & Go) + Front Assist + pACC + TJA + AWV+vFGS + Расш. AWV (3, 3, 4, 7)",
-        "title_en": "ACC Low (Stop & Go) + Front Assist + pACC + TJA + AWV+vFGS + AWV Ext. (3, 3, 4, 7)",
+        "title_ru": source_text("labels.core.mrr.acc_low_stop_go_front_assist_pacc", "ru"),
+        "title_en": source_text("labels.core.mrr.acc_low_stop_go_front_assist_pacc", "en"),
     },
     {
         "id": "awv_only",
         "groups": (0, 0, 4, 0),
-        "title_ru": "Только Front Assist (AWV 1, 2, 3 + vFGS), без ACC (0, 0, 4, 0)",
-        "title_en": "Front Assist only (AWV 1, 2, 3 + vFGS), no ACC (0, 0, 4, 0)",
+        "title_ru": source_text("labels.core.mrr.front_assist_only_awv_1_2_3", "ru"),
+        "title_en": source_text("labels.core.mrr.front_assist_only_awv_1_2_3", "en"),
     },
 )
 
 # Extra VAG ADAS FS-IDs that may appear in UDS 22 3C 00 on other VAG radar/camera variants
-# (not present in Bosch MRR1Plus 0130..0196 or MRRevo14F 0682..0780 tables).
+# (not present in Bosch MRRevo14F Gen1 0130..0196 or Gen2 0682..0780 tables).
 _MRR_EXTRA_FSID_LABELS: dict[int, tuple[str, str]] = {
-    0x10003500: ("Только CityANB (без ACC)", "CityANB only (no ACC)"),
-    0x10003900: ("ACC High конс. (Basis-ACC) + Front Assist (CityANB)", "ACC High conservative (Basis-ACC) + Front Assist (CityANB)"),
-    0x10003A00: ("ACC High конс. (Follow-to-Stop) + Front Assist (CityANB)", "ACC High conservative (Follow-to-Stop) + Front Assist (CityANB)"),
-    0x10003B00: ("ACC High конс. (Stop & Go) + Front Assist (CityANB)", "ACC High conservative (Stop & Go) + Front Assist (CityANB)"),
-    0x10006100: ("Предиктивный круиз (pACC)", "Predictive ACC (pACC)"),
-    0x10006200: ("Ассистент движения в пробках (StauAssistent / TJA)", "Traffic Jam Assist (StauAssistent / TJA)"),
-    0x10006300: ("pACC + Ассистент пробок (StauAssistent / TJA)", "pACC + Traffic Jam Assist (StauAssistent / TJA)"),
-    0x10007100: ("AWV 1, 2 (только визуальное и звуковое предупреждение)", "AWV 1, 2 (visual & audible warning only)"),
-    0x10007200: ("AWV 1, 2 (предупреждение + торможение)", "AWV 1, 2 (warning + braking)"),
-    0x10007300: ("AWV 1, 2, 3 (без защиты пешеходов)", "AWV 1, 2, 3 (no Pedestrian Protection)"),
-    0x10007400: ("AWV 1, 2, 3 + Пешеходы (vFGS)", "AWV 1, 2, 3 + Pedestrian Protection (vFGS)"),
-    0x10008100: ("Emergency Assist", "Emergency Assist"),
-    0x10008200: ("Abbiegeassistent (ассистент поворота)", "Turn-off Assist (Abbiegeassistent)"),
-    0x10008300: ("AWV-Gegenverkehr (встречный поток)", "Oncoming Vehicle Braking (AWV-Gegenverkehr)"),
-    0x10008400: ("Abbiegeassistent + AWV-Gegenverkehr", "Turn-off Assist + Oncoming Braking"),
-    0x10008500: ("Emergency Assist + AWV-Gegenverkehr", "Emergency Assist + Oncoming Braking"),
-    0x10008600: ("Emergency Assist + Abbiegeassistent", "Emergency Assist + Turn-off Assist"),
-    0x10008700: ("Emergency + Поворот + Встречный поток (Полный)", "Emergency + Turn-off + Oncoming (Full)"),
-    0x10009004: ("Только Front Assist (CityANB), без ACC", "Front Assist (CityANB) only, no ACC"),
-    0x10009005: ("Только CityANB (без ACC)", "CityANB only (no ACC)"),
-    0x10009205: ("AWV 1, 2, 3 + Пешеходы (vFGS) + Велосипедисты (vRFS)", "AWV 1, 2, 3 + Pedestrian (vFGS) + Cyclist (vRFS)"),
-    0x10009500: ("Распознавание дорожных знаков (VZE)", "Traffic Sign Recognition (VZE)"),
-    0x10009600: ("Превентивная защита пешеходов (VFS / FCWP)", "Predictive Pedestrian Protection (VFS / FCWP)"),
+    0x10003500: source_pair("labels.core.mrr.cityanb_only_no_acc"),
+    0x10003900: source_pair("labels.core.mrr.acc_high_conservative_basis_acc_front_assist"),
+    0x10003A00: source_pair("labels.core.mrr.acc_high_conservative_follow_stop_front_assist"),
+    0x10003B00: source_pair("labels.core.mrr.acc_high_conservative_stop_go_front_assist"),
+    0x10006100: source_pair("labels.core.mrr.predictive_acc_pacc"),
+    0x10006200: source_pair("labels.core.mrr.traffic_jam_assist_stauassistent_tja"),
+    0x10006300: source_pair("labels.core.mrr.pacc_traffic_jam_assist_stauassistent_tja"),
+    0x10007100: source_pair("labels.core.mrr.awv_1_2_visual_audible_warning_only"),
+    0x10007200: source_pair("labels.core.mrr.awv_1_2_warning_braking"),
+    0x10007300: source_pair("labels.core.mrr.awv_1_2_3_no_pedestrian_protection"),
+    0x10007400: source_pair("labels.core.mrr.awv_1_2_3_pedestrian_protection_vfgs"),
+    0x10008100: source_pair("labels.radar.variant_10008100"),
+    0x10008200: source_pair("labels.core.mrr.turn_off_assist_abbiegeassistent"),
+    0x10008300: source_pair("labels.core.mrr.oncoming_vehicle_braking_awv_gegenverkehr"),
+    0x10008400: source_pair("labels.radar.variant_10008400"),
+    0x10008500: source_pair("labels.radar.variant_10008500"),
+    0x10008600: source_pair("labels.radar.variant_10008600"),
+    0x10008700: source_pair("labels.core.mrr.emergency_turn_off_oncoming_full"),
+    0x10009004: source_pair("labels.core.mrr.front_assist_cityanb_only_no_acc"),
+    0x10009005: source_pair("labels.core.mrr.cityanb_only_no_acc"),
+    0x10009205: source_pair("labels.core.mrr.awv_1_2_3_pedestrian_vfgs_cyclist"),
+    0x10009500: source_pair("labels.core.mrr.traffic_sign_recognition_vze"),
+    0x10009600: source_pair("labels.core.mrr.predictive_pedestrian_protection_vfs_fcwp"),
 }
 
 _MRR_SWAP_STATUS_CHECKS: tuple[tuple[int, str, str], ...] = (
-    (0x02, "сторнирована", "cancelled"),
-    (0x04, "сертификат для другого блока (VCRN)", "certificate is for another ECU (VCRN)"),
-    (0x08, "истёк срок или не выполнено условие", "expired or validity condition not met"),
-    (0x10, "не подходит к конфигурации блока", "does not fit ECU configuration"),
-    (0x20, "функции нет в прошивке", "feature not supported by firmware"),
-    (0x40, "подпись сертификата не прошла проверку", "certificate signature check failed"),
+    (0x02, *source_pair("labels.core.mrr.cancelled")),
+    (0x04, *source_pair("labels.core.mrr.certificate_another_ecu_vcrn")),
+    (0x08, *source_pair("labels.core.mrr.expired_validity_condition_not_met")),
+    (0x10, *source_pair("labels.core.mrr.does_not_fit_ecu_configuration")),
+    (0x20, *source_pair("labels.core.mrr.feature_not_supported_firmware")),
+    (0x40, *source_pair("labels.core.mrr.certificate_signature_check_failed")),
 )
 
 
@@ -1957,8 +2167,8 @@ def mrr_fsid_label(fsid: int) -> tuple[str, str]:
     if code in _MRR_EXTRA_FSID_LABELS:
         return _MRR_EXTRA_FSID_LABELS[code]
     if code in (0x10009000, 0x10009100, 0x10009200, 0x10009300):
-        return ("Функция отключена (базовый код 0)", "Feature disabled (base variant 0)")
-    return (f"Неизвестный код FS-ID 0x{code:08X}", f"Unknown FS-ID 0x{code:08X}")
+        return source_pair("labels.core.mrr.feature_disabled_base_variant_0")
+    return source_pair("common.unknown_fsid", code=f"{code:08X}")
 
 
 def mrr_decode_swap_status_byte(status_byte: int) -> dict[str, Any]:
@@ -1970,8 +2180,8 @@ def mrr_decode_swap_status_byte(status_byte: int) -> dict[str, Any]:
             "status_hex": f"0x{st:02X}",
             "state": "active",
             "tone": "ok",
-            "label_ru": "активна",
-            "label_en": "active",
+            "label_ru": source_text("common.active", "ru"),
+            "label_en": source_text("common.active", "en"),
             "reason_ru": "",
             "reason_en": "",
         }
@@ -1981,8 +2191,8 @@ def mrr_decode_swap_status_byte(status_byte: int) -> dict[str, Any]:
             "status_hex": f"0x{st:02X}",
             "state": "not_activated",
             "tone": "muted",
-            "label_ru": "не активирована",
-            "label_en": "not activated",
+            "label_ru": source_text("labels.core.mrr.not_activated", "ru"),
+            "label_en": source_text("labels.core.mrr.not_activated", "en"),
             "reason_ru": "",
             "reason_en": "",
         }
@@ -1993,8 +2203,8 @@ def mrr_decode_swap_status_byte(status_byte: int) -> dict[str, Any]:
         "status_hex": f"0x{st:02X}",
         "state": "rejected",
         "tone": "err",
-        "label_ru": "не принята",
-        "label_en": "rejected",
+        "label_ru": source_text("labels.core.mrr.rejected", "ru"),
+        "label_en": source_text("labels.core.mrr.rejected", "en"),
         "reason_ru": "; ".join(reasons_ru),
         "reason_en": "; ".join(reasons_en),
     }
@@ -2054,11 +2264,17 @@ def mrr_parse_swap_uds_response(
             key_kind = "dev_x720"
         elif prefix == MRR_GEN2_RSA_SERIES_PREFIX:
             key_kind = "series_0780"
+        elif prefix == MRR_GEN1_SWAP_STOCK_MODULUS[:8]:
+            key_kind = "series_gen1"
         else:
             key_kind = "other"
         out["rsa_key_kind"] = key_kind
         out["rsa_modulus_prefix_hex"] = prefix.hex()
         out["rsa_key_len"] = len(k_raw)
+        if len(k_raw) >= 128:
+            out["rsa_modulus_hex"] = k_raw[:128].hex()
+        if len(k_raw) >= 160:
+            out["rsa_exponent_int"] = int.from_bytes(k_raw[128:160], "big")
 
     decode_gen2_coding = (
         raw_0600 is not None
@@ -2348,7 +2564,7 @@ def mrr_describe_gen2_swap_groups(groups: tuple[int, int, int, int]) -> dict[str
     group_details: list[dict[str, Any]] = []
     for idx, val in enumerate((g0, g1, g2, g3)):
         meta = MRR_GEN2_SWAP_GROUPS[idx]
-        fsid_int, ru_txt, en_txt = meta["variants"].get(val, (0, f"Вариант {val}", f"Variant {val}"))
+        fsid_int, ru_txt, en_txt = meta["variants"].get(val, (0, *source_pair("common.variant_number", number=val)))
         fsid_hex = f"{fsid_int:08X}" if fsid_int else None
         if fsid_hex:
             active_fsids.append(fsid_hex)
@@ -2819,10 +3035,7 @@ def mrr_apply_swap_sites(
     swap_cfg = prof.get("swap_config")
     if not prof.get("verified", True) or not swap_cfg:
         raise ValueError(
-            tr(
-                "Образ прошивки не совпадает ни с одним проверенным профилем MRR (0130, 0192, 0194, 0196, 0682, X720, 0771, 0780) — патч SWaP отклонён.",
-                "Firmware image does not match any verified MRR profile (0130, 0192, 0194, 0196, 0682, X720, 0771, 0780) — refusing to patch SWaP.",
-            )
+            tr("core.mrr.firmware_image_does_not_match_any_verified_2")
         )
 
     def _loc(address: int) -> str:
@@ -3128,10 +3341,7 @@ def mrr_apply_swap_patch(
     prof = mrr_get_profile(profile) if profile else mrr_detect_profile(image_bytes=image_bytes)
     if not prof.get("verified", True) or not prof.get("swap_config"):
         raise ValueError(
-            tr(
-                "Образ прошивки не совпадает ни с одним проверенным профилем MRR (0130, 0192, 0194, 0196, 0682, X720, 0771, 0780) — патч SWaP отклонён.",
-                "Firmware image does not match any verified MRR profile (0130, 0192, 0194, 0196, 0682, X720, 0771, 0780) — refusing to patch SWaP.",
-            )
+            tr("core.mrr.firmware_image_does_not_match_any_verified_2")
         )
     base = _resolve_cflash_or_app_base(image_bytes, prof)
     source_sha = hashlib.sha256(image_bytes).hexdigest()
@@ -3582,13 +3792,16 @@ def mrr_build_fast_read_ram_driver(
     b.stw(25, 31, 0x0C)
     b.lwz(26, 4, 0x28)
     b.stw(26, 31, 0x10)
+    b.lwz(3, 4, 0x24)
+    b.stw(3, 31, 0x18)
     b.lwz(27, 31, 0x2C)
-    b.word((31 << 26) | (26 << 21) | (0 << 16) | (27 << 11) | (60 << 1))
+    b.word((31 << 26) | (26 << 21) | (0 << 16) | (26 << 11) | (60 << 1))
     b.stw(0, 4, 0x28)
-    b.lwz(28, 31, 0x20)
-    b.stw(28, 4, 0x274)
+    b.stw(0, 4, 0x24)
     b.lwz(29, 31, 0x24)
     b.stw(29, 4, 0x270)
+    b.lwz(28, 31, 0x20)
+    b.stw(28, 4, 0x274)
     b.lwz(30, 31, 0x28)
     b.emit("4803")
     b.stw(3, 31, 0x14)
@@ -3625,9 +3838,12 @@ def mrr_build_fast_read_ram_driver(
     b.stw(3, 31, 0x14)
 
     b.label("restore")
+    b.stw(29, 4, 0x270)
     b.stw(25, 4, 0x274)
     b.stw(24, 4, 0x270)
     b.stw(27, 4, 0x30)
+    b.lwz(3, 31, 0x18)
+    b.stw(3, 4, 0x24)
     b.stw(26, 4, 0x28)
     b.branch("b", "return")
 
@@ -4673,14 +4889,14 @@ def mrr_get_eraserouti_driver(sw_profile: str = "0192") -> bytes:
     prof = mrr_get_profile(sw_profile)
     b85 = MRR_ERASEROUTI_0192_B85 if prof["mcu"] == "MPC5674K" else MRR_ERASEROUTI_0780_B85
     if not b85:
-        raise RuntimeError(tr("Встроенный драйвер DB_99ERASEROUTI не загружен", "Embedded DB_99ERASEROUTI driver missing"))
+        raise RuntimeError(tr("core.mrr.embedded_db_99eraserouti_driver_missing"))
     raw = zlib.decompress(base64.b85decode(b85))
     if len(raw) != MRR_FLASH_DRIVER_SIZE or hashlib.sha256(raw).hexdigest() != prof["eraserouti_sha256"]:
         raise RuntimeError("DB_99ERASEROUTI SHA-256 verification failed")
     return raw
 
 
-# ── ODIS FRF / ODX-F Flash Containers (Bosch MRR1Plus 3Q0 & MRRevo14F 5Q0/3QF) ──
+# ── ODIS FRF / ODX-F Flash Containers (Bosch MRRevo14F Gen1 3Q0 & Gen2 5Q0/3QF) ──
 MRR_FBLV_RSA_MODULUS = bytes.fromhex(
     "b9bd4d3130a92f3d7051b1e924d9d878"
     "aef2bee910ea5dac401b775903f8e178"
@@ -4812,7 +5028,7 @@ def mrr_lzss_a0_decompress(src: bytes, expected_size: int | None = None) -> byte
                 win[(nxt + i) & 1023] = c
             nxt = (nxt + length) & 1023
         if len(out) > limit:
-            raise ValueError(tr("Поток LZSS 0xA0 повреждён (превышен размер блока)", "LZSS 0xA0 stream is damaged (size exceeded)"))
+            raise ValueError(tr("core.mrr.lzss_0xa0_stream_damaged_size_exceeded"))
     return bytes(out)
 
 
@@ -4862,7 +5078,7 @@ class MrrFrfBlock:
 
 @dataclasses.dataclass(frozen=True)
 class MrrFrfImage:
-    """Validated ODIS FRF / ODX-F flash container for Bosch MRR1Plus (3Q0) or MRRevo14F (5Q0/3QF)."""
+    """Validated ODIS FRF / ODX-F flash container for Bosch MRRevo14F Gen1 (3Q0) or Gen2 (5Q0/3QF)."""
 
     name: str
     kind: str  # "FRF" or "ODX"
@@ -4954,10 +5170,14 @@ def _mrr_parse_odx_root(root: ET.Element, name: str, kind: str) -> MrrFrfImage:
             elif method == "ALFID":
                 alfid = sig_hex.upper()
             elif vf:
-                try:
-                    sig_bytes = bytes.fromhex(sig_hex) if sig_hex else b""
-                except ValueError:
-                    sig_bytes = b""
+                sig_clean = "".join(sig_hex.split())
+                if not sig_clean:
+                    sig_bytes = b"\x00" * 128
+                else:
+                    try:
+                        sig_bytes = bytes.fromhex(sig_clean)
+                    except ValueError:
+                        sig_bytes = b""
                 try:
                     crc_val = int(crc_hex, 16) if crc_hex else None
                 except ValueError:
@@ -4967,12 +5187,7 @@ def _mrr_parse_odx_root(root: ET.Element, name: str, kind: str) -> MrrFrfImage:
     if alfid != MRR_FBLV_ALFID or sa2 != MRR_FBLV_SA2_BYTECODE:
         hint_layers = ", ".join(layers) if layers else (flash_name or ecu_mem_name or name or kind)
         raise ValueError(
-            tr(
-                f"Файл {hint_layers} не является контейнером Bosch MRR1Plus (3Q0) / MRRevo14F (5Q0/3QF) "
-                f"(ожидаются ALFID=0141 и SA2 FBLv, получено ALFID={alfid or '—'})",
-                f"File {hint_layers} is not a Bosch MRR1Plus (3Q0) / MRRevo14F (5Q0/3QF) container "
-                f"(expected ALFID=0141 and FBLv SA2, got ALFID={alfid or '—'})",
-            )
+            tr("core.mrr.file_hint_layers_not_bosch_mrrevo14f_gen1", hint_layers=hint_layers, alfid=alfid or '—')
         )
 
     blocks_by_name: dict[str, MrrFrfBlock] = {}
@@ -4990,42 +5205,53 @@ def _mrr_parse_odx_root(root: ET.Element, name: str, kind: str) -> MrrFrfImage:
         try:
             data_format = int(method_hex, 16)
         except ValueError as exc:
-            raise ValueError(tr(f"Неизвестный формат сжатия в {db_name}: {method_hex}", f"Unknown compression format in {db_name}: {method_hex}")) from exc
+            raise ValueError(tr(
+                "core.mrr.unknown_compression_format_db_name_method_hex",
+                db_name=db_name,
+                method_hex=method_hex,
+            )) from exc
         if data_format not in (0x00, 0xA0):
             raise ValueError(
                 tr(
-                    f"Неподдерживаемый формат сжатия 0x{data_format:02X} в блоке {db_name}",
-                    f"Unsupported compression format 0x{data_format:02X} in block {db_name}",
+                    "core.mrr.unsupported_compression_format_0x_data_format_block",
+                    data_format=f'{data_format:02X}',
+                    db_name=db_name,
                 )
             )
         data_hex = "".join(_odx_child_text(fd, "DATA").split())
         try:
             stream = bytes.fromhex(data_hex)
         except ValueError as exc:
-            raise ValueError(tr(f"Повреждены hex-данные блока {db_name}", f"Corrupt hex payload in block {db_name}")) from exc
+            raise ValueError(tr("core.mrr.corrupt_hex_payload_block_db_name", db_name=db_name)) from exc
 
         segs = [c for c in db.iter() if _odx_local(c.tag) == "SEGMENT"]
         if len(segs) != 1:
-            raise ValueError(tr(f"Блок {db_name} содержит {len(segs)} сегментов (ожидается 1)", f"Block {db_name} has {len(segs)} segments (expected 1)"))
+            raise ValueError(tr(
+                "core.mrr.block_db_name_has_segs_count_segments",
+                db_name=db_name,
+                segs_count=len(segs),
+            ))
         seg = segs[0]
         try:
             block_id = int(_odx_child_text(seg, "SOURCE-START-ADDRESS"), 16)
             uncompressed_size = int(_odx_child_text(seg, "UNCOMPRESSED-SIZE"))
         except ValueError as exc:
-            raise ValueError(tr(f"Некорректный заголовок сегмента в {db_name}", f"Invalid segment header in {db_name}")) from exc
+            raise ValueError(tr("core.mrr.invalid_segment_header_db_name", db_name=db_name)) from exc
 
         sec = sec_by_vf.get(db_name) or {}
         signature = bytes(sec.get("signature") or b"")
         expected_crc = sec.get("crc32")
         if len(signature) != 128:
-            raise ValueError(tr(f"В блоке {db_name} отсутствует подпись RSA-1024 (128 Б)", f"Block {db_name} is missing its 128-byte RSA-1024 signature"))
+            raise ValueError(tr("core.mrr.block_db_name_missing_its_128_byte", db_name=db_name))
 
         plain = mrr_lzss_a0_decompress(stream, expected_size=uncompressed_size) if data_format == 0xA0 else stream
         if len(plain) != uncompressed_size:
             raise ValueError(
                 tr(
-                    f"Размер распакованного блока {db_name} ({len(plain):,} Б) не совпадает с заголовком ({uncompressed_size:,} Б)",
-                    f"Unpacked {db_name} size ({len(plain):,} B) does not match header ({uncompressed_size:,} B)",
+                    "core.mrr.unpacked_db_name_size_plain_count_b",
+                    db_name=db_name,
+                    plain_count=f'{len(plain):,}',
+                    uncompressed_size=f'{uncompressed_size:,}',
                 )
             )
         calc_crc = zlib.crc32(plain) & 0xFFFFFFFF
@@ -5033,8 +5259,10 @@ def _mrr_parse_odx_root(root: ET.Element, name: str, kind: str) -> MrrFrfImage:
         if not crc_valid:
             raise ValueError(
                 tr(
-                    f"Повреждена контрольная сумма CRC-32 блока {db_name}: 0x{calc_crc:08X} != 0x{expected_crc:08X}",
-                    f"CRC-32 mismatch in block {db_name}: 0x{calc_crc:08X} != 0x{expected_crc:08X}",
+                    "core.mrr.crc_32_mismatch_block_db_name_0x",
+                    db_name=db_name,
+                    calc_crc=f'{calc_crc:08X}',
+                    expected_crc=f'{expected_crc:08X}',
                 )
             )
         rsa_valid = mrr_fblv_signature_valid(block_id, uncompressed_size, stream, signature)
@@ -5056,22 +5284,16 @@ def _mrr_parse_odx_root(root: ET.Element, name: str, kind: str) -> MrrFrfImage:
     app = blocks_by_name.get("DB_10FLASHDATA")
     if driver is None or driver.block_id != 0x99 or driver.uncompressed_size != MRR_FLASH_DRIVER_SIZE:
         raise ValueError(
-            tr(
-                f"В {kind} отсутствует flash-драйвер радара MRR (DB_99ERASEROUTI, 16 КиБ, ID 0x99)",
-                f"{kind} is missing the MRR flash driver (DB_99ERASEROUTI, 16 KiB, ID 0x99)",
-            )
+            tr("core.mrr.kind_missing_mrr_flash_driver_db_99eraserouti", kind=kind)
         )
     if app is None or app.block_id != 0x10 or app.uncompressed_size not in (0x150000, 0x1D0000):
         raise ValueError(
-            tr(
-                f"В {kind} отсутствует приложение радара MRR1Plus/MRRevo14F (DB_10FLASHDATA, 1.5 или 2.0 МиБ, ID 0x10)",
-                f"{kind} is missing the MRR1Plus/MRRevo14F application (DB_10FLASHDATA, 1.5 or 2.0 MiB, ID 0x10)",
-            )
+            tr("core.mrr.kind_missing_mrrevo14f_gen1_gen2_application_db", kind=kind)
         )
 
     generation = 1 if app.uncompressed_size == 0x150000 else 2
     mcu = "MPC5674K" if generation == 1 else "MPC5675K"
-    family = "MRR1Plus" if generation == 1 else "MRRevo14F"
+    family = "MRRevo14F Gen1" if generation == 1 else "MRRevo14F"
     container_name = flash_name or name or (f"FL_{part_number}_{sw_version}_S" if part_number else kind)
     if not part_number or not sw_version:
         m = re.match(r"(?:FL|EMEM)_([A-Za-z0-9]+)_([A-Za-z0-9]{4})", flash_name or ecu_mem_name or container_name)
@@ -5108,10 +5330,7 @@ def mrr_read_frf(data: bytes, name: str = "") -> MrrFrfImage:
     """Parse and cryptographically validate a Bosch MRR ODIS `.frf` or plain `.odx`/`.odx-f` flash file."""
     if len(data) > MRR_FRF_MAX_BYTES:
         raise ValueError(
-            tr(
-                f"Файл слишком велик для FRF / ODX радара: {len(data):,} Б",
-                f"File is too large for a radar FRF / ODX: {len(data):,} B",
-            )
+            tr("core.mrr.file_too_large_radar_frf_odx_data", data_count=f'{len(data):,}')
         )
     head = data[:256].lstrip(_MRR_XML_LEAD)
     clean_name = name.rsplit("/", 1)[-1].rsplit("\\", 1)[-1].rsplit(".", 1)[0] if name else ""
@@ -5119,7 +5338,7 @@ def mrr_read_frf(data: bytes, name: str = "") -> MrrFrfImage:
         try:
             root = ET.fromstring(data.lstrip(_MRR_XML_LEAD))  # noqa: S314 - user-selected flash container
         except ET.ParseError as exc:
-            raise ValueError(tr("Это не ODX-файл или он повреждён", "Not an ODX file, or it is damaged")) from exc
+            raise ValueError(tr("core.mrr.not_odx_file_it_damaged")) from exc
         return _mrr_parse_odx_root(root, clean_name, "ODX")
 
     plain = mrr_frf_decrypt(data)
@@ -5130,14 +5349,14 @@ def mrr_read_frf(data: bytes, name: str = "") -> MrrFrfImage:
             if odx_info.file_size > MRR_FRF_MAX_BYTES:
                 raise ValueError(
                     tr(
-                        f"Распакованный ODX внутри FRF слишком велик: {odx_info.file_size:,} Б",
-                        f"Uncompressed ODX inside FRF is too large: {odx_info.file_size:,} B",
+                        "core.frf.uncompressed_odx_inside_frf_too_large_file",
+                        file_size=f'{odx_info.file_size:,}',
                     )
                 )
             odx_raw = zf.read(odx_name)
         root = ET.fromstring(odx_raw.lstrip(_MRR_XML_LEAD))  # noqa: S314 - user-selected flash container
     except (zipfile.BadZipFile, StopIteration, ET.ParseError, KeyError, zlib.error) as exc:
-        raise ValueError(tr("Это не FRF ODIS или файл повреждён", "Not an ODIS FRF, or the file is damaged")) from exc
+        raise ValueError(tr("core.mrr.not_odis_frf_file_damaged")) from exc
     odx_stem = odx_name.rsplit("/", 1)[-1].rsplit(".", 1)[0]
     return _mrr_parse_odx_root(root, odx_stem or clean_name, "FRF")
 
@@ -5146,24 +5365,15 @@ def _mrr_infer_target_mcu(passport: dict[str, Any]) -> tuple[str | None, str | N
     """Infer `(mcu, rejection_reason)` from a live MRR passport (`F187`, `F189`, `F191`, `F19E`)."""
     asam = str(passport.get("asam_odx") or "").strip().upper()
     if asam and not asam.startswith(("EV_ACCBOSCHVW48", "EV_ACCBOSCHVW416")):
-        return None, tr(
-            f"Несовместимая платформа радара ({asam}); поддерживаются только Bosch MRR1Plus (EV_ACCBOSCHVW48X) и MRRevo14F (EV_ACCBOSCHVW416)",
-            f"Incompatible radar platform ({asam}); only Bosch MRR1Plus (EV_ACCBOSCHVW48X) and MRRevo14F (EV_ACCBOSCHVW416) are supported",
-        )
+        return None, tr("core.mrr.incompatible_radar_platform_asam_only_bosch", asam=asam)
     sw = str(passport.get("sw_version") or "").strip().upper()
     if sw in MRR_PROFILES:
         return str(MRR_PROFILES[sw]["mcu"]), None
     pn = "".join(str(passport.get("part_number") or passport.get("hw_part_number") or "").upper().split())
     if pn.startswith(("2Q0", "5WA")):
-        return None, tr(
-            f"Радар {pn} относится к платформе Continental — контейнеры Bosch MRR несовместимы",
-            f"Radar {pn} uses the Continental platform — Bosch MRR containers are incompatible",
-        )
+        return None, tr("core.mrr.radar_pn_uses_continental_platform_bosch_mrr", pn=pn)
     if pn.startswith("7N0"):
-        return None, tr(
-            f"Радар {pn} относится к платформе PQ35/PQ46 (VW361) — контейнеры MQB MRR несовместимы",
-            f"Radar {pn} belongs to the PQ35/PQ46 (VW361) platform — MQB MRR containers are incompatible",
-        )
+        return None, tr("core.mrr.radar_pn_belongs_pq35_pq46_vw361_platform", pn=pn)
     if pn.startswith("3Q0"):
         return "MPC5674K", None
     if pn.startswith(("3QF", "5QF", "561907567")):
@@ -5175,19 +5385,13 @@ def _mrr_infer_target_mcu(passport: dict[str, Any]) -> tuple[str | None, str | N
         if sw.startswith(("06", "07", "X7", "08")):
             return "MPC5675K", None
         if suffix and suffix[0] in ("A", "B", "C", "D", "E", "F", "G", "K", "L"):
-            return None, tr(
-                f"Радар {pn} относится к старому семейству PQ26/VW372 — контейнеры MRR1Plus (3Q0) / MRRevo14F несовместимы",
-                f"Radar {pn} belongs to the older PQ26/VW372 family — MRR1Plus (3Q0) / MRRevo14F containers are incompatible",
-            )
+            return None, tr("core.mrr.radar_pn_belongs_older_mrr1plus_pq26_vw372", pn=pn)
     if pn.startswith("5Q0907561"):
         suffix = pn[9:]
         if suffix and suffix[0] in ("G", "H", "N"):
             return "MPC5675K", None
         if suffix and suffix[0] in ("A", "B", "C", "D", "E", "F"):
-            return None, tr(
-                f"Радар {pn} относится к старому семейству PQ26/VW372 — контейнеры MRR1Plus (3Q0) / MRRevo14F несовместимы",
-                f"Radar {pn} belongs to the older PQ26/VW372 family — MRR1Plus (3Q0) / MRRevo14F containers are incompatible",
-            )
+            return None, tr("core.mrr.radar_pn_belongs_older_mrr1plus_pq26_vw372", pn=pn)
     if sw.startswith(("01", "X1")):
         return "MPC5674K", None
     if sw.startswith(("06", "07", "X7", "08")):
@@ -5204,27 +5408,28 @@ def mrr_frf_compatibility(
     passport: dict[str, Any] | None = None,
     *,
     recovery_mode: bool = False,
+    allow_unsigned: bool = False,
 ) -> tuple[list[str], list[str]]:
     """Return `(hard_errors, warnings)` comparing a parsed MRR FRF/ODX against a target radar passport."""
     hard: list[str] = []
     soft: list[str] = []
 
     if not frf.driver.rsa_valid:
-        hard.append(
-            tr(
-                "Подпись RSA-1024 драйвера DB_99ERASEROUTI не прошла проверку ключом FBLv — загрузчик отклонит драйвер",
-                "DB_99ERASEROUTI RSA-1024 signature failed FBLv verification — bootloader will reject the flash driver",
+        if allow_unsigned:
+            soft.append(tr("core.mrr.unsigned_driver_allowed_requires_fblv_patch"))
+        else:
+            hard.append(
+                tr("core.mrr.db_99eraserouti_rsa_1024_signature_failed_fblv")
             )
-        )
     if not frf.app.rsa_valid:
-        hard.append(
-            tr(
-                "Подпись RSA-1024 приложения DB_10FLASHDATA не прошла проверку ключом FBLv — загрузчик отклонит прошивку после стирания",
-                "DB_10FLASHDATA RSA-1024 signature failed FBLv verification — bootloader would reject the app after erase",
+        if allow_unsigned:
+            soft.append(tr("core.mrr.unsigned_app_allowed_requires_fblv_patch"))
+        else:
+            hard.append(
+                tr("core.mrr.db_10flashdata_rsa_1024_signature_failed_fblv")
             )
-        )
     if not frf.driver.crc_valid or not frf.app.crc_valid:
-        hard.append(tr("Нарушена контрольная сумма CRC-32 внутри контейнера", "CRC-32 checksum inside the container is invalid"))
+        hard.append(tr("core.mrr.crc_32_checksum_inside_container_invalid"))
 
     p = passport or {}
     ecu_pn = "".join(str(p.get("part_number") or "").upper().split())
@@ -5236,48 +5441,682 @@ def mrr_frf_compatibility(
     elif target_mcu is not None and target_mcu != frf.mcu:
         hard.append(
             tr(
-                f"Несовместимый микроконтроллер: в радаре {target_mcu}, а в {frf.kind} прошивка для {frf.mcu} "
-                f"({frf.family}, {frf.app.uncompressed_size // 1024} КиБ). Прошивка заблокирована.",
-                f"Incompatible MCU: target radar is {target_mcu}, while {frf.kind} is for {frf.mcu} "
-                f"({frf.family}, {frf.app.uncompressed_size // 1024} KiB). Flash blocked.",
+                "core.mrr.incompatible_mcu_target_radar_target_mcu_while",
+                target_mcu=target_mcu,
+                kind=frf.kind,
+                mcu=frf.mcu,
+                family=frf.family,
+                uncompressed_size=frf.app.uncompressed_size // 1024,
             )
         )
 
     if not ecu_pn and not ecu_sw:
         if recovery_mode:
             soft.append(
-                tr(
-                    "Режим восстановления (FBLv): паспорт приложения не считан — убедитесь вручную, что поколение радара "
-                    f"соответствует {frf.mcu} ({frf.family}).",
-                    "Recovery mode (FBLv): application passport could not be read — verify manually that the radar "
-                    f"hardware matches {frf.mcu} ({frf.family}).",
-                )
+                tr("core.mrr.recovery_mode_fblv_application_passport_could_not", mcu=frf.mcu, family=frf.family)
             )
         else:
             soft.append(
-                tr(
-                    "Паспорт радара (F187 / F189) не прочитан — перед записью сверьте поколение блока "
-                    f"({frf.mcu} / {frf.family}).",
-                    "Radar passport (F187 / F189) was not read — verify hardware generation "
-                    f"({frf.mcu} / {frf.family}) before flashing.",
-                )
+                tr("core.mrr.radar_passport_f187_f189_was_not_read", mcu=frf.mcu, family=frf.family)
             )
     else:
         frf_pn = "".join(frf.part_number.upper().split())
         if frf_pn and ecu_pn and frf_pn != ecu_pn:
             soft.append(
                 tr(
-                    f"Кросс-прошивка номера детали: в радаре {ecu_pn} (HW {ecu_hw or '—'}, ПО {ecu_sw or '—'}), "
-                    f"в файле {frf_pn} (ПО {frf.sw_version}). МК совпадает ({frf.mcu}).",
-                    f"Part number cross-flash: radar has {ecu_pn} (HW {ecu_hw or '—'}, SW {ecu_sw or '—'}), "
-                    f"file has {frf_pn} (SW {frf.sw_version}). MCU matches ({frf.mcu}).",
+                    "core.mrr.part_number_cross_flash_radar_has_ecu",
+                    ecu_pn=ecu_pn,
+                    ecu_hw=ecu_hw or '—',
+                    ecu_sw=ecu_sw or '—',
+                    frf_pn=frf_pn,
+                    sw_version=frf.sw_version,
+                    mcu=frf.mcu,
                 )
             )
     if frf.is_engineering:
         soft.append(
-            tr(
-                f"В файле инженерное ПО {frf.sw_version} (с тестовым ключом SWaP/FES).",
-                f"Container holds engineering firmware {frf.sw_version} (development SWaP/FES key).",
-            )
+            tr("core.mrr.container_holds_engineering_firmware_sw_version", sw_version=frf.sw_version)
         )
     return hard, soft
+
+
+# ── FBLv Bootloader RSA-1024 Signature Check Inspection & Patching ──────────
+MRR_FBLV_SECTOR_ADDR = 0x00020000
+MRR_FBLV_SECTOR_SIZE = 0x00010000
+MRR_FBLV_MAGIC = b"FBLv"
+MRR_FBLV_RSA_VERIFY_HEAD_STOCK = bytes.fromhex("701f7ee0")    # e_li r0, -0x120
+MRR_FBLV_RSA_VERIFY_HEAD_PATCHED = bytes.fromhex("48030004")  # se_li r3, 0; se_blr
+MRR_FBLV_RSA_VERIFY_TAIL = bytes.fromhex(
+    "7c21016e00801d6101141bab090054010124013faa73c0d37007b880"
+)
+
+
+def _mrr_extract_fblv_slice(boot_or_cflash: bytes) -> tuple[int, bytes]:
+    """Return `(file_offset_of_0x20000, fblv_64k_slice)` for a 64 KiB FBLv, 192 KiB Bootloader, or 1.5/2.0 MiB CFlash."""
+    raw = bytes(boot_or_cflash)
+    n = len(raw)
+    if n == MRR_FBLV_SECTOR_SIZE:
+        base_off = 0
+        fbl = raw
+    elif n in (MRR_BOOT_SIZE, 0x00180000, 0x00200000):
+        base_off = MRR_FBLV_SECTOR_ADDR
+        fbl = raw[MRR_FBLV_SECTOR_ADDR : MRR_FBLV_SECTOR_ADDR + MRR_FBLV_SECTOR_SIZE]
+    else:
+        raise ValueError(
+            tr("core.mrr.fblv_invalid_dump_size", actual_size=n)
+        )
+    if fbl[:4] != MRR_FBLV_MAGIC:
+        raise ValueError(
+            tr("core.mrr.fblv_magic_not_found")
+        )
+    return base_off, fbl
+
+
+def mrr_inspect_fblv_rsa_state(boot_or_cflash: bytes) -> dict[str, Any]:
+    """Inspect a Bosch MRR `FBLv` bootloader (64 KiB sector, 192 KiB Bootloader.bin, or full Cflash.bin) for RSA check."""
+    raw = bytes(boot_or_cflash)
+    base_off, fbl = _mrr_extract_fblv_slice(raw)
+    matches = fbl.count(MRR_FBLV_RSA_VERIFY_TAIL)
+    if matches != 1:
+        raise ValueError(
+            tr("core.mrr.fblv_rsa_verify_fn_not_found", count=matches)
+        )
+    tail_idx = fbl.index(MRR_FBLV_RSA_VERIFY_TAIL)
+    if tail_idx < 4:
+        raise ValueError(tr("core.mrr.fblv_rsa_verify_fn_not_found", count=0))
+    fn_rel = tail_idx - 4
+    head = fbl[fn_rel : fn_rel + 4]
+
+    anchor = b"\x00\x00\x03" + PKCS1_DIGESTINFO_SHA1
+    search_lo = fn_rel + 0x180
+    search_hi = min(len(fbl), fn_rel + 0x260)
+    exp_rel = fbl.find(anchor, search_lo, search_hi)
+    if exp_rel < 128:
+        raise ValueError(tr("core.mrr.fblv_rsa_key_anchor_not_found"))
+    mod_rel = exp_rel - 128
+    mod_bytes = fbl[mod_rel : mod_rel + 128]
+
+    if head == MRR_FBLV_RSA_VERIFY_HEAD_STOCK:
+        state = "stock"
+    elif head == MRR_FBLV_RSA_VERIFY_HEAD_PATCHED:
+        state = "rsa_disabled"
+    else:
+        state = "unknown"
+
+    ecu_boot_sum_hex: str | None = None
+    if base_off == MRR_FBLV_SECTOR_ADDR and len(raw) >= 0xA000:
+        ecu_boot_sum_hex = mrr_compute_ecu_boot_sum(raw).hex()
+
+    return {
+        "image_size": len(raw),
+        "fblv_base_offset": base_off,
+        "verify_fn_pa": f"0x{MRR_FBLV_SECTOR_ADDR + fn_rel:08X}",
+        "verify_fn_file_offset": base_off + fn_rel,
+        "fblv_rsa_state": state,
+        "head_hex": head.hex(),
+        "expected_stock_hex": MRR_FBLV_RSA_VERIFY_HEAD_STOCK.hex(),
+        "expected_patched_hex": MRR_FBLV_RSA_VERIFY_HEAD_PATCHED.hex(),
+        "fblv_modulus_pa": f"0x{MRR_FBLV_SECTOR_ADDR + mod_rel:08X}",
+        "fblv_modulus_hex": mod_bytes.hex(),
+        "fblv_modulus_kind": "series" if mod_bytes == MRR_FBLV_RSA_MODULUS else "custom_or_dev",
+        "ecu_boot_sum_hex": ecu_boot_sum_hex,
+    }
+
+
+def mrr_patch_fblv_rsa_check(
+    boot_or_cflash: bytes,
+    *,
+    restore_stock: bool = False,
+) -> tuple[bytes, dict[str, Any]]:
+    """Disable (or restore) the RSA-1024 PKCS#1 v1.5 SHA-1 signature check in a Bosch MRR `FBLv` bootloader dump."""
+    raw = bytes(boot_or_cflash)
+    info_before = mrr_inspect_fblv_rsa_state(raw)
+    if info_before["fblv_rsa_state"] == "unknown":
+        raise ValueError(
+            tr(
+                "core.mrr.fblv_unexpected_prologue_bytes",
+                pa=info_before["verify_fn_pa"],
+                actual=info_before["head_hex"],
+            )
+        )
+    target_head = MRR_FBLV_RSA_VERIFY_HEAD_STOCK if restore_stock else MRR_FBLV_RSA_VERIFY_HEAD_PATCHED
+    fn_file_off = int(info_before["verify_fn_file_offset"])
+    before_head = raw[fn_file_off : fn_file_off + 4]
+
+    out = bytearray(raw)
+    out[fn_file_off : fn_file_off + 4] = target_head
+    out_bytes = bytes(out)
+
+    info_after = mrr_inspect_fblv_rsa_state(out_bytes)
+    if info_before["ecu_boot_sum_hex"] is not None and info_after["ecu_boot_sum_hex"] != info_before["ecu_boot_sum_hex"]:
+        raise RuntimeError("ECU_BOOT_SUM (0x00008000..0x00009FFF) changed unexpectedly while patching FBLv")
+
+    return out_bytes, {
+        "mode": "restore_fblv_rsa_stock" if restore_stock else "disable_fblv_rsa",
+        "image_size": len(out_bytes),
+        "verify_fn_pa": info_after["verify_fn_pa"],
+        "verify_fn_file_offset": f"0x{fn_file_off:X}",
+        "before_hex": before_head.hex(),
+        "after_hex": target_head.hex(),
+        "changed": before_head != target_head,
+        "changed_bytes": sum(a != b for a, b in zip(before_head, target_head)),
+        "fblv_rsa_state": info_after["fblv_rsa_state"],
+        "fblv_modulus_pa": info_after["fblv_modulus_pa"],
+        "fblv_modulus_kind": info_after["fblv_modulus_kind"],
+        "ecu_boot_sum_hex": info_after["ecu_boot_sum_hex"],
+        "source_sha256": hashlib.sha256(raw).hexdigest(),
+        "output_sha256": hashlib.sha256(out_bytes).hexdigest(),
+    }
+
+
+# ── Custom SWaP RSA-1024 (e=3) Key Provisioning & Signed FSC Generation ─────
+MRR_KNOWN_SWAP_FECS: tuple[int, ...] = (
+    # Gen 2 MRRevo14F (5Q0 / 3QF: Group 0..3 + extras)
+    0x10009001,
+    0x10009002,
+    0x10009003,
+    0x10009004,
+    0x10009005,
+    0x10009006,
+    0x10009007,
+    0x10009008,
+    0x10009101,
+    0x10009102,
+    0x10009103,
+    0x10009201,
+    0x10009202,
+    0x10009203,
+    0x10009204,
+    0x10009205,
+    0x10009301,
+    0x10009302,
+    0x10009303,
+    0x10009304,
+    0x10009305,
+    0x10009306,
+    0x10009307,
+    0x10009500,
+    0x10009600,
+    # Gen 1 MRRevo14F (3Q0: MRR-Paket 1..8)
+    0x10003100,
+    0x10003200,
+    0x10003300,
+    0x10003400,
+    0x10003600,
+    0x10003700,
+    0x10003800,
+)
+
+
+def _validate_mrr_rsa1024_e3_modulus(modulus_128b: bytes) -> bytes:
+    mod = bytes(modulus_128b)
+    if len(mod) != 128:
+        raise ValueError(f"RSA-1024 modulus must be 128 bytes (1024 bits), got {len(mod)} bytes")
+    n_int = int.from_bytes(mod, "big")
+    if n_int.bit_length() != 1024:
+        raise ValueError(f"RSA-1024 modulus must have MSB set (1024-bit), got {n_int.bit_length()} bits")
+    if (n_int & 1) == 0:
+        raise ValueError("RSA-1024 modulus must be odd")
+    if n_int % 3 == 0:
+        raise ValueError("RSA-1024 modulus is divisible by e = 3 (invalid for exponent 3)")
+    return mod
+
+
+def mrr_inspect_swap_rsa_key(
+    image_bytes: bytes,
+    *,
+    profile: str | None = None,
+) -> dict[str, Any]:
+    """Inspect the active 128-byte SWaP RSA-1024 (e=3) public modulus inside an MRR CodeFlash or Application dump."""
+    prof = mrr_get_profile(profile) if profile else mrr_detect_profile(image_bytes=image_bytes)
+    base = _resolve_cflash_or_app_base(image_bytes, prof)
+    key_pa = prof.get("swap_rsa_key_pa")
+    stock_hex = prof.get("swap_rsa_stock_modulus_hex")
+    if not prof.get("verified") or key_pa is None or not stock_hex:
+        return {
+            "unit": prof.get("unit"),
+            "sw": prof.get("sw"),
+            "family": prof.get("family"),
+            "mcu": prof.get("mcu"),
+            "verified": False,
+            "state": "unsupported_sw",
+            "physical_address": None,
+            "file_offset": None,
+            "modulus_hex": None,
+            "stock_modulus_hex": None,
+            "affected_sectors": [],
+        }
+    pa_int = int(key_pa)
+    off = pa_int - base
+    if off < 0 or off + 128 > len(image_bytes):
+        raise ValueError(f"SWaP RSA modulus offset 0x{off:X} out of image bounds ({len(image_bytes)} B)")
+    actual = bytes(image_bytes[off : off + 128])
+    stock_bytes = bytes.fromhex(str(stock_hex))
+    known_vag = (
+        MRR_GEN1_SWAP_STOCK_MODULUS,
+        MRR_GEN2_SWAP_SERIES_MODULUS,
+        MRR_GEN2_SWAP_DEV_MODULUS,
+    )
+    if actual == stock_bytes:
+        state = "stock"
+    elif actual in known_vag:
+        state = "known_vag"
+    else:
+        state = "custom"
+    return {
+        "unit": prof["unit"],
+        "sw": prof["sw"],
+        "family": prof["family"],
+        "mcu": prof["mcu"],
+        "verified": True,
+        "state": state,
+        "physical_address": f"0x{pa_int:08X}",
+        "file_offset": f"0x{off:X}",
+        "modulus_hex": actual.hex(),
+        "modulus_prefix_hex": actual[:8].hex(),
+        "stock_modulus_hex": str(stock_hex),
+        "affected_sectors": [
+            {"address": f"0x{a:08X}", "size": sz}
+            for a, sz in (prof.get("swap_rsa_affected_sectors") or ())
+        ],
+    }
+
+
+def _verify_mrr_image_matches_profile(image_bytes: bytes, prof: dict[str, Any]) -> None:
+    detected = mrr_detect_profile(image_bytes=image_bytes)
+    if detected.get("verified") and detected.get("sw") != prof.get("sw"):
+        raise ValueError(
+            f"Image matches MRR SW {detected.get('sw')}, not requested profile SW {prof.get('sw')}"
+        )
+
+
+def mrr_set_swap_rsa_key(
+    image_bytes: bytes,
+    modulus_128b: bytes | None = None,
+    *,
+    restore_stock: bool = False,
+    profile: str | None = None,
+) -> tuple[bytes, dict[str, Any]]:
+    """Replace (or restore) the 128-byte SWaP RSA-1024 (e=3) public modulus in an MRR CodeFlash or Application dump."""
+    prof = mrr_get_profile(profile) if profile else mrr_detect_profile(image_bytes=image_bytes)
+    if not prof.get("verified") or prof.get("swap_rsa_key_pa") is None or not prof.get("swap_rsa_stock_modulus_hex"):
+        raise ValueError(
+            tr("core.mrr.swap_rsa_unsupported_profile", sw=prof.get("sw") or "UNKNOWN")
+        )
+    if profile:
+        _verify_mrr_image_matches_profile(image_bytes, prof)
+    base = _resolve_cflash_or_app_base(image_bytes, prof)
+    pa_int = int(prof["swap_rsa_key_pa"])
+    off = pa_int - base
+    if off < 0 or off + 128 > len(image_bytes):
+        raise ValueError(f"SWaP RSA modulus offset 0x{off:X} out of image bounds ({len(image_bytes)} B)")
+
+    before_mod = bytes(image_bytes[off : off + 128])
+    _validate_mrr_rsa1024_e3_modulus(before_mod)
+
+    if restore_stock:
+        target_mod = bytes.fromhex(str(prof["swap_rsa_stock_modulus_hex"]))
+    else:
+        if modulus_128b is None:
+            raise ValueError("modulus_128b is required when restore_stock is False")
+        target_mod = _validate_mrr_rsa1024_e3_modulus(modulus_128b)
+
+    out = bytearray(image_bytes)
+    out[off : off + 128] = target_mod
+    out_bytes = bytes(out)
+    after_info = mrr_inspect_swap_rsa_key(out_bytes, profile=prof["sw"])
+
+    return out_bytes, {
+        "unit": prof["unit"],
+        "sw": prof["sw"],
+        "family": prof["family"],
+        "mcu": prof["mcu"],
+        "mode": "restore_swap_rsa_stock" if restore_stock else "set_swap_rsa_key",
+        "image_kind": "cflash" if base == 0 else "application",
+        "physical_address": f"0x{pa_int:08X}",
+        "file_offset": f"0x{off:X}",
+        "before_modulus_hex": before_mod.hex(),
+        "after_modulus_hex": target_mod.hex(),
+        "changed": before_mod != target_mod,
+        "changed_bytes": sum(a != b for a, b in zip(before_mod, target_mod)),
+        "state": after_info["state"],
+        "source_sha256": hashlib.sha256(image_bytes).hexdigest(),
+        "output_sha256": hashlib.sha256(out_bytes).hexdigest(),
+    }
+
+
+def mrr_extract_swap_rsa_affected_sectors(
+    image_bytes: bytes,
+    *,
+    profile: str | None = None,
+) -> list[tuple[int, bytes]]:
+    """Extract the single C90FL Code Flash erase sector holding the SWaP RSA-1024 public modulus."""
+    prof = mrr_get_profile(profile) if profile else mrr_detect_profile(image_bytes=image_bytes)
+    base = _resolve_cflash_or_app_base(image_bytes, prof)
+    sectors: list[tuple[int, bytes]] = []
+    for addr, size in (prof.get("swap_rsa_affected_sectors") or ()):
+        off = addr - base
+        if off < 0 or off + size > len(image_bytes):
+            raise ValueError(f"Sector 0x{addr:08X}..0x{addr + size - 1:08X} out of image range")
+        sectors.append((addr, image_bytes[off : off + size]))
+    return sectors
+
+
+MRR_ZERO_SWAP_SIGNATURE = b"\x00" * 128
+
+
+def mrr_inspect_swap_rsa_check(
+    image_bytes: bytes,
+    *,
+    profile: str | None = None,
+) -> dict[str, Any]:
+    """Inspect FES SWaP RSA-1024 signature verification check (`Cry_RsaSignatureVerifyMainFunction`) in Code Flash."""
+    prof = mrr_get_profile(profile) if profile else mrr_detect_profile(image_bytes=image_bytes)
+    patch_spec = prof.get("swap_rsa_verify_patch")
+    if not prof.get("verified") or not patch_spec:
+        return {
+            "unit": prof.get("unit"),
+            "sw": prof.get("sw"),
+            "family": prof.get("family"),
+            "mcu": prof.get("mcu"),
+            "verified": False,
+            "state": "unsupported_sw",
+            "physical_address": None,
+            "file_offset": None,
+            "actual_hex": None,
+            "stock_hex": None,
+            "patched_hex": None,
+            "affected_sectors": [],
+        }
+    base = _resolve_cflash_or_app_base(image_bytes, prof)
+    pa_int, stock_hex, patched_hex = int(patch_spec[0]), str(patch_spec[1]).lower(), str(patch_spec[2]).lower()
+    stock_b = bytes.fromhex(stock_hex)
+    patched_b = bytes.fromhex(patched_hex)
+    off = pa_int - base
+    if off < 0 or off + len(stock_b) > len(image_bytes):
+        raise ValueError(f"SWaP RSA verify patch offset 0x{off:X} out of image bounds ({len(image_bytes)} B)")
+    actual = bytes(image_bytes[off : off + len(stock_b)])
+    if actual == stock_b:
+        state = "stock"
+    elif actual == patched_b:
+        state = "rsa_disabled"
+    else:
+        state = "unknown"
+    return {
+        "unit": prof["unit"],
+        "sw": prof["sw"],
+        "family": prof["family"],
+        "mcu": prof["mcu"],
+        "verified": True,
+        "state": state,
+        "physical_address": f"0x{pa_int:08X}",
+        "file_offset": f"0x{off:X}",
+        "actual_hex": actual.hex(),
+        "stock_hex": stock_hex,
+        "patched_hex": patched_hex,
+        "affected_sectors": [
+            {"address": f"0x{a:08X}", "size": sz}
+            for a, sz in (prof.get("swap_rsa_verify_affected_sectors") or ())
+        ],
+    }
+
+
+def mrr_patch_swap_rsa_check(
+    image_bytes: bytes,
+    *,
+    restore_stock: bool = False,
+    profile: str | None = None,
+) -> tuple[bytes, dict[str, Any]]:
+    """Disable (or restore) FES SWaP RSA-1024 signature verification in an MRR CodeFlash or Application dump.
+
+    When disabled, `Cry_RsaSignatureVerifyMainFunction` completes immediately with `CSM_E_VER_OK (0)` and standard
+    Csm notifications, so `DID 0x3C01` + `Routine 0xC001` (and boot-time Fee FSC checks) accept standard-length
+    `11 02` (171 B) / `11 07` (`35 + 4*N + 128` B) containers with an all-zero 128-byte signature (`00..00`).
+    """
+    prof = mrr_get_profile(profile) if profile else mrr_detect_profile(image_bytes=image_bytes)
+    patch_spec = prof.get("swap_rsa_verify_patch")
+    if not prof.get("verified") or not patch_spec:
+        raise ValueError(
+            tr("core.mrr.swap_rsa_unsupported_profile", sw=prof.get("sw") or "UNKNOWN")
+        )
+    if profile:
+        _verify_mrr_image_matches_profile(image_bytes, prof)
+    base = _resolve_cflash_or_app_base(image_bytes, prof)
+    pa_int, stock_hex, patched_hex = int(patch_spec[0]), str(patch_spec[1]).lower(), str(patch_spec[2]).lower()
+    stock_b = bytes.fromhex(stock_hex)
+    patched_b = bytes.fromhex(patched_hex)
+    off = pa_int - base
+    if off < 0 or off + len(stock_b) > len(image_bytes):
+        raise ValueError(f"SWaP RSA verify patch offset 0x{off:X} out of image bounds ({len(image_bytes)} B)")
+
+    before_b = bytes(image_bytes[off : off + len(stock_b)])
+    if before_b not in (stock_b, patched_b):
+        raise ValueError(
+            tr(
+                "core.mrr.swap_rsa_check_unexpected_bytes",
+                address=f"0x{pa_int:08X}",
+                actual=before_b.hex(),
+                stock=stock_hex,
+                patched=patched_hex,
+            )
+        )
+    target_b = stock_b if restore_stock else patched_b
+    out = bytearray(image_bytes)
+    out[off : off + len(target_b)] = target_b
+    out_bytes = bytes(out)
+    after_info = mrr_inspect_swap_rsa_check(out_bytes, profile=prof["sw"])
+    return out_bytes, {
+        "unit": prof["unit"],
+        "sw": prof["sw"],
+        "family": prof["family"],
+        "mcu": prof["mcu"],
+        "mode": "restore_swap_rsa_check_stock" if restore_stock else "disable_swap_rsa_check",
+        "image_kind": "cflash" if base == 0 else "application",
+        "physical_address": f"0x{pa_int:08X}",
+        "file_offset": f"0x{off:X}",
+        "before_hex": before_b.hex(),
+        "after_hex": target_b.hex(),
+        "changed": before_b != target_b,
+        "changed_bytes": sum(a != b for a, b in zip(before_b, target_b)),
+        "state": after_info["state"],
+        "source_sha256": hashlib.sha256(image_bytes).hexdigest(),
+        "output_sha256": hashlib.sha256(out_bytes).hexdigest(),
+    }
+
+
+def mrr_extract_swap_rsa_check_affected_sectors(
+    image_bytes: bytes,
+    *,
+    profile: str | None = None,
+) -> list[tuple[int, bytes]]:
+    """Extract the C90FL Code Flash erase sector containing `Cry_RsaSignatureVerifyMainFunction`."""
+    prof = mrr_get_profile(profile) if profile else mrr_detect_profile(image_bytes=image_bytes)
+    base = _resolve_cflash_or_app_base(image_bytes, prof)
+    sectors: list[tuple[int, bytes]] = []
+    for addr, size in (prof.get("swap_rsa_verify_affected_sectors") or ()):
+        off = addr - base
+        if off < 0 or off + size > len(image_bytes):
+            raise ValueError(f"Sector 0x{addr:08X}..0x{addr + size - 1:08X} out of image range")
+        sectors.append((addr, image_bytes[off : off + size]))
+    return sectors
+
+
+def _encode_mrr_fsc_vin18(vin_str: str) -> bytes:
+    vin_clean = (vin_str or "").strip().upper()
+    if not vin_clean:
+        return b"\x00" * 18
+    if len(vin_clean) != 17 or not all(0x20 <= ord(ch) <= 0x7E for ch in vin_clean):
+        raise ValueError("VIN must be empty (no VIN binding) or exactly 17 printable ASCII characters")
+    return vin_clean.encode("ascii") + b"\x00"
+
+
+def _build_mrr_swap_fsc_body(
+    codes: Sequence[int],
+    vcrn: bytes,
+    vin_str: str,
+    ts: int,
+    *,
+    force_multi_1107: bool = False,
+) -> bytes:
+    vin_18b = _encode_mrr_fsc_vin18(vin_str)
+    if len(codes) == 1 and not force_multi_1107:
+        return (
+            b"\x11\x02"
+            + (int(codes[0]) & 0xFFFFFFFF).to_bytes(4, "big")
+            + b"\x03"
+            + vcrn
+            + vin_18b
+            + ts.to_bytes(4, "big")
+            + (b"\x00" * 9)
+        )
+    return (
+        b"\x11\x07\xff\xff\xff\xff\x03"
+        + vcrn
+        + vin_18b
+        + ts.to_bytes(4, "big")
+        + bytes([len(codes)])
+        + b"".join((int(c) & 0xFFFFFFFF).to_bytes(4, "big") for c in codes)
+    )
+
+
+def _normalize_mrr_fec_codes(fecs: Sequence[int]) -> list[int]:
+    codes: list[int] = []
+    for raw_c in fecs:
+        val = int(raw_c)
+        if not (0 < val < 0xFFFFFFFF):
+            raise ValueError(f"SWaP FeC / FS-ID must be in 0x00000001..0xFFFFFFFE, got {raw_c!r}")
+        codes.append(val)
+    if not codes:
+        raise ValueError("At least one SWaP FeC / FS-ID is required")
+    if len(codes) > 55:
+        raise ValueError(f"Too many FeCs ({len(codes)}) for a single 384-byte DID 0x3C01 container (max 55)")
+    return codes
+
+
+def mrr_build_zero_signed_swap_fsc(
+    fecs: Sequence[int],
+    vcrn_5b: bytes,
+    vin_str: str,
+    *,
+    timestamp_unix: int | None = None,
+    force_multi_1107: bool = False,
+) -> bytes:
+    """Build a `11 02` (171 B) or `11 07` (`35 + 4*N + 128` B) SWaP FSC container with a 128-byte zero signature (`00..00`).
+
+    Accepted by Bosch MRR units patched with `mrr_patch_swap_rsa_check` (no RSA private key required).
+    """
+    codes = _normalize_mrr_fec_codes(fecs)
+    vcrn = bytes(vcrn_5b)
+    if len(vcrn) != 5:
+        raise ValueError(f"VCRN must be 5 bytes (10 hex digits), got {len(vcrn)} bytes")
+    ts = int(time.time()) if timestamp_unix is None else int(timestamp_unix)
+    if not (0 <= ts <= 0xFFFFFFFF):
+        raise ValueError(f"Timestamp out of uint32 range: {ts}")
+    body = _build_mrr_swap_fsc_body(codes, vcrn, vin_str, ts, force_multi_1107=force_multi_1107)
+    return body + MRR_ZERO_SWAP_SIGNATURE
+
+
+def mrr_build_signed_swap_fsc(
+    fecs: Sequence[int],
+    vcrn_5b: bytes,
+    vin_str: str,
+    n_bytes: bytes | None = None,
+    d_int: int | None = None,
+    *,
+    timestamp_unix: int | None = None,
+    force_multi_1107: bool = False,
+    zero_signature: bool = False,
+) -> bytes:
+    """Build and sign a Bosch MRR SWaP FSC activation container (`11 02` single-FeC 171 B or `11 07` multi-FeC).
+
+    When `zero_signature=True`, fills the 128-byte RSA-1024 signature trailer with `0x00` (`00..00`) without requiring
+    `n_bytes` or `d_int` (for radars patched with `mrr_patch_swap_rsa_check`).
+    The returned bytes serialize as `.hex().upper()` for direct ODIS / UDS `2E 3C 01` SWaP activation string entry.
+    """
+    if zero_signature:
+        return mrr_build_zero_signed_swap_fsc(
+            fecs,
+            vcrn_5b,
+            vin_str,
+            timestamp_unix=timestamp_unix,
+            force_multi_1107=force_multi_1107,
+        )
+    if n_bytes is None or d_int is None:
+        raise ValueError("RSA-1024 modulus n_bytes and private exponent d_int are required unless zero_signature=True")
+    codes = _normalize_mrr_fec_codes(fecs)
+    vcrn = bytes(vcrn_5b)
+    if len(vcrn) != 5:
+        raise ValueError(f"VCRN must be 5 bytes (10 hex digits), got {len(vcrn)} bytes")
+    mod = _validate_mrr_rsa1024_e3_modulus(n_bytes)
+    ts = int(time.time()) if timestamp_unix is None else int(timestamp_unix)
+    if not (0 <= ts <= 0xFFFFFFFF):
+        raise ValueError(f"Timestamp out of uint32 range: {ts}")
+
+    if len(codes) == 1 and not force_multi_1107:
+        return build_signed_fsc(
+            codes[0],
+            vcrn,
+            (vin_str or "").strip(),
+            mod,
+            d_int,
+            timestamp_unix=ts,
+        )
+
+    body = _build_mrr_swap_fsc_body(codes, vcrn, vin_str, ts, force_multi_1107=True)
+    sig = rsassa_pkcs1_v15_sign(body, int.from_bytes(mod, "big"), d_int, "ripemd160")
+    if not rsassa_pkcs1_v15_verify(body, sig, mod, 3, "ripemd160"):
+        raise ValueError("Generated multi-FeC FSC signature failed self-verification under public modulus (e=3)")
+    return body + sig
+
+
+def mrr_verify_swap_fsc(
+    fsc_bytes: bytes,
+    n_bytes: bytes | None = None,
+    *,
+    allow_zero_signature: bool = False,
+) -> dict[str, Any]:
+    """Parse and verify a `11 02` (171 B single-FeC) or `11 07` (multi-FeC) VAG SWaP FSC container."""
+    raw = bytes(fsc_bytes)
+    mod = _validate_mrr_rsa1024_e3_modulus(n_bytes) if n_bytes is not None else None
+    if len(raw) == 171 and raw[:2] == b"\x11\x02":
+        body = raw[:43]
+        sig = raw[43:171]
+        fecs = [int.from_bytes(raw[2:6], "big")]
+        vcrn = raw[7:12]
+        vin_field = raw[12:30]
+        ts = int.from_bytes(raw[30:34], "big")
+        fmt = "1102"
+    elif len(raw) >= 167 and raw[:2] == b"\x11\x07" and raw[2:6] == b"\xff\xff\xff\xff":
+        cnt = raw[34]
+        expected_len = 35 + 4 * cnt + 128
+        if cnt < 1 or len(raw) != expected_len:
+            raise ValueError(f"Invalid 11 07 multi-FeC FSC length {len(raw)} for count={cnt} (expected {expected_len})")
+        body = raw[: 35 + 4 * cnt]
+        sig = raw[35 + 4 * cnt :]
+        vcrn = raw[7:12]
+        vin_field = raw[12:30]
+        ts = int.from_bytes(raw[30:34], "big")
+        fecs = [int.from_bytes(raw[35 + 4 * i : 39 + 4 * i], "big") for i in range(cnt)]
+        fmt = "1107"
+    else:
+        raise ValueError(f"Unrecognised SWaP FSC header/size ({len(raw)} B, prefix {raw[:4].hex()})")
+
+    vin_ascii = vin_field[:17].rstrip(b"\x00").decode("ascii", errors="replace")
+    is_zero_sig = sig == MRR_ZERO_SWAP_SIGNATURE
+    if allow_zero_signature and is_zero_sig:
+        sig_ok = True
+    elif mod is not None:
+        sig_ok = rsassa_pkcs1_v15_verify(body, sig, mod, 3, "ripemd160")
+    else:
+        raise ValueError("n_bytes is required to verify non-zero RSA-1024 FSC signatures")
+    return {
+        "format": fmt,
+        "length": len(raw),
+        "fecs": fecs,
+        "fecs_hex": [f"{c:08X}" for c in fecs],
+        "vcrn_hex": vcrn.hex(),
+        "vin": vin_ascii,
+        "timestamp_unix": ts,
+        "zero_signature": is_zero_sig,
+        "signature_valid": sig_ok,
+    }

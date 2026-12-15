@@ -42,6 +42,8 @@ from contitool.can.transport import (
 )
 from contitool.core.fpke import (
     EEL_MARK,
+    FDL_POOL_MAGIC,
+    FDL_POOL_MAGIC_120MHZ,
     FPKE_BFLASH_ADDR,
     FPKE_BFLASH_SIZE,
     FPKE_CFLASH_ADDR,
@@ -50,6 +52,7 @@ from contitool.core.fpke import (
     FPKE_DFLASH_ADDR,
     FPKE_DFLASH_FBL_RSAKEY_OFFSET,
     FPKE_DFLASH_FBL_RSAKEY_SIZE,
+    FPKE_DFLASH_ICUS_OFFSET,
     FPKE_DFLASH_SIZE,
     FPKE_EXTRA_ADDR,
     FPKE_EXTRA_SIZE,
@@ -65,13 +68,14 @@ from contitool.core.fpke import (
     eel_read_record_any,
     extract_fpke_eel_updates,
     fpke_eel_layout,
+    fpke_extract_dflash_ident,
     fpke_support_info,
     is_fpke_dflash,
     normalize_fpke_dflash_for_faci,
     summarize_fpke_dflash_changes,
     validate_fpke_extra_area,
 )
-from contitool.i18n import tr
+from contitool.i18n import source_pair, tr
 from contitool.progress import NULL_REPORTER, OperationReporter
 
 # ────────────────────────────── CAN Identifiers & Constants ──────────────────────────────
@@ -244,25 +248,25 @@ def build_fpke_drive_frame(
 # Steering-wheel MFL buttons (0x5BF MFL_Tasten_Kon_01, requires 0x663 group-5 master; ac-mfl-buttons.md)
 FPKE_MFL_BUTTONS: tuple[tuple[str, int, int, str, str], ...] = (
     ("ok", 0x07, 0x01, "OK", "OK"),
-    ("menu", 0x02, 0x01, "Меню", "Menu"),
-    ("up", 0x06, 0x0F, "Вверх ▲", "Up ▲"),
-    ("down", 0x06, 0x01, "Вниз ▼", "Down ▼"),
-    ("back", 0x01, 0x01, "Назад", "Back"),
-    ("assist", 0x04, 0x01, "Ассистенты", "Assistants"),
+    ("menu", 0x02, 0x01, *source_pair("labels.can.fpke.menu")),
+    ("up", 0x06, 0x0F, *source_pair("labels.can.fpke.up")),
+    ("down", 0x06, 0x01, *source_pair("labels.can.fpke.down")),
+    ("back", 0x01, 0x01, *source_pair("common.back")),
+    ("assist", 0x04, 0x01, *source_pair("labels.can.fpke.assistants")),
 )
 
 # Prepared CAN frames for the cluster CAN control panel
 FPKE_CAN_PRESETS: tuple[tuple[str, int, bool, str, str, str], ...] = (
-    ("kl15_on", 0x3C0, False, "00 00 03 00", "Зажигание — включить (0x3C0)", "Ignition — ON (0x3C0)"),
-    ("kl15_off", 0x3C0, False, "00 00 00 00", "Зажигание — выключить (0x3C0)", "Ignition — OFF (0x3C0)"),
-    ("mfl_master", 0x663, False, "00 00 00 0E 00 00 00 00", "Разрешение кнопок руля (0x663)", "Enable steering buttons (0x663)"),
-    ("mfl_ok", 0x5BF, False, "07 00 01 00", "Руль — кнопка OK (0x5BF)", "Steering — OK press (0x5BF)"),
-    ("mfl_menu", 0x5BF, False, "02 00 01 00", "Руль — кнопка Меню (0x5BF)", "Steering — Menu press (0x5BF)"),
-    ("mfl_release", 0x5BF, False, "00 00 00 00", "Руль — отпускание кнопки (0x5BF)", "Steering — button release (0x5BF)"),
-    ("rpm_idle", 0x107, False, "00 00 00 0B 01 00 00 00", "Тахометр — 800 об/мин (0x107)", "Tachometer — 800 RPM (0x107)"),
-    ("rpm_3000", 0x107, False, "00 00 00 E8 03 00 00 00", "Тахометр — 3000 об/мин (0x107)", "Tachometer — 3000 RPM (0x107)"),
-    ("temp_90", 0x640, False, "00 00 96 B8 00 00 00 00", "Температура ОЖ — 90 °C (0x640)", "Coolant temp — 90 °C (0x640)"),
-    ("ec_reset", 0x1BFCA2EC, True, "06 00 00 00 00 00 00 00", "Сброс графического канала (0x1BFCA2EC)", "Reset display channel (0x1BFCA2EC)"),
+    ("kl15_on", 0x3C0, False, "00 00 03 00", *source_pair("labels.can.fpke.ignition_0x3c0")),
+    ("kl15_off", 0x3C0, False, "00 00 00 00", *source_pair("labels.can.fpke.ignition_off_0x3c0")),
+    ("mfl_master", 0x663, False, "00 00 00 0E 00 00 00 00", *source_pair("labels.can.fpke.enable_steering_buttons_0x663")),
+    ("mfl_ok", 0x5BF, False, "07 00 01 00", *source_pair("labels.can.fpke.steering_ok_press_0x5bf")),
+    ("mfl_menu", 0x5BF, False, "02 00 01 00", *source_pair("labels.can.fpke.steering_menu_press_0x5bf")),
+    ("mfl_release", 0x5BF, False, "00 00 00 00", *source_pair("labels.can.fpke.steering_button_release_0x5bf")),
+    ("rpm_idle", 0x107, False, "00 00 00 0B 01 00 00 00", *source_pair("labels.can.fpke.tachometer_800_rpm_0x107")),
+    ("rpm_3000", 0x107, False, "00 00 00 E8 03 00 00 00", *source_pair("labels.can.fpke.tachometer_3000_rpm_0x107")),
+    ("temp_90", 0x640, False, "00 00 96 B8 00 00 00 00", *source_pair("labels.can.fpke.coolant_temp_90_c_0x640")),
+    ("ec_reset", 0x1BFCA2EC, True, "06 00 00 00 00 00 00 00", *source_pair("labels.can.fpke.reset_display_channel_0x1bfca2ec")),
 )
 
 FPKE_ARM_FRAMES: tuple[bytes, ...] = (
@@ -641,6 +645,34 @@ FPKE_PROFILES: dict[str, dict[str, Any]] = {
         "ram_eel68_addr": 0xFEDFC7F8,
         "ram_eel69_addr": 0xFEDFBF58,
     },
+    "4192": {
+        "name": "4192",
+        "target_label": "Audi FPK_E SW 4192 (83A920800B)",
+        "block_buffer": 0xFEDEC0A4,
+        "cantp_channel": 9,
+        "cantp_ptr": 0xFEDEE038,
+        "pointer_frame": 1010,
+        "pointer_offset": 4,
+        "level_address": 0xFEDF62EB,
+        "forged_ptr": 0xFEDF62E5,
+        "template": FPKE_4320_TEMPLATE,
+        "template_sha256": FPKE_4320_TEMPLATE_SHA256,
+        "applet_entry": 0xFEDF4A00,
+        "source_param": 0xFEDF4B00,
+        "result_addr": 0xFEDF4C00,
+        "marker_addr": 0xFEDF4D00,
+        "saved_mpua3_addr": 0xFEDF4D10,
+        "saved_return": 0xFEDC3B78,
+        "caller_return": 0x0009CB62,
+        "caller_r29": 0xFEDF6398,
+        "ram_s0_addr": 0xFEDF5F1C,
+        "ram_slots_flag_addr": 0xFEDF5F51,
+        "ram_recog_state_addr": 0xFEDF5F06,
+        "ram_last_key_id_addr": 0xFEDF5E88,
+        "ram_eel67_addr": 0xFEDF5BC0,
+        "ram_eel68_addr": 0xFEDF58B4,
+        "ram_eel69_addr": 0xFEDF5014,
+    },
     "4320": {
         "name": "4320",
         "target_label": "Audi FPK_E SW 4320 (83A920700B / 83A920800B)",
@@ -897,14 +929,18 @@ def fpke_detect_sw_profile(
         return "0510"
     if sw.startswith(("0640", "0620")) or (sw.startswith("06") and pn.startswith(("5F0", "5E0", "6V0", "17A", "2GA", "2G0"))):
         return "0640"
-    if sw.startswith("4193") or (sw.startswith("41") and pn.startswith(("6F0", "2G0"))):
+    if sw.startswith("4192"):
+        return "4192"
+    if sw.startswith("4193") or (sw.startswith("41") and not pn.startswith("83A")):
         return "4193"
-    if sw.startswith(("4320", "4310")) or (sw.startswith(("41", "42", "43")) and pn.startswith("83A")):
+    if sw.startswith(("4320", "4310")) or sw.startswith(("42", "43")) or (sw.startswith("41") and pn.startswith("83A")):
         return "4320"
     if sw.startswith("5320"):
         return "5320"
-    if sw.startswith("5400") or (sw.startswith(("52", "53", "54")) and pn.startswith("83A")):
+    if sw.startswith("5400") or sw.startswith(("50", "51", "52", "53", "54", "55")):
         return "5400"
+    if sw.startswith("6"):
+        return "83a"
     if sw.startswith(("1703", "17", "16")):
         return "1703"
     if not sw:
@@ -923,6 +959,44 @@ def fpke_detect_sw_profile(
     if pn.startswith(("5E0", "5G0", "5G1", "5NA", "3G0", "565", "5F0", "17A", "2GA", "2G0", "6VA")):
         return "1703"
     return "83a"
+
+
+def fpke_infer_backup_sw_profile(
+    candidate_dflash: bytes | Path,
+    *,
+    path: Path | None = None,
+    cflash_bytes: bytes | None = None,
+) -> str | None:
+    """Infer the FPK_E software profile (`'4192'`, `'83a'`, etc.) from a backup `Dflash.bin` or sibling `fpke_report.json`.
+
+    Used when recovering a cluster whose live `22 F189` / `22 F187` DIDs in DataFlash were erased.
+    """
+    eff_path = path if path is not None else (Path(candidate_dflash) if isinstance(candidate_dflash, (str, Path)) else None)
+    if eff_path is not None:
+        parent = eff_path.parent
+        for rep_name in ("fpke_report.json", "fpke_write_report.json"):
+            rep_file = parent / rep_name
+            if not rep_file.is_file():
+                continue
+            with contextlib.suppress(Exception):
+                meta = json.loads(rep_file.read_text(encoding="utf-8"))
+                if isinstance(meta, dict):
+                    sw_p = str(meta.get("sw_profile") or "").strip().lower()
+                    if sw_p in FPKE_PROFILES:
+                        return sw_p
+                    ident_meta = meta.get("ident")
+                    if isinstance(ident_meta, list) and ident_meta:
+                        return fpke_detect_sw_profile(ident_meta)
+    try:
+        raw = Path(candidate_dflash).read_bytes() if isinstance(candidate_dflash, (str, Path)) else bytes(candidate_dflash)
+    except Exception:
+        return None
+    df_ident = fpke_extract_dflash_ident(raw, cflash_bytes)
+    sw = df_ident.get("f189", "")
+    pn = df_ident.get("f187") or df_ident.get("f191") or ""
+    if sw or pn:
+        return fpke_detect_sw_profile(f189=sw, f187=pn)
+    return None
 
 
 # Hardware-verified 256-byte RAM-buffer reader applets (PSW ID|NP save/restore)
@@ -1298,14 +1372,7 @@ class FpkeCanLink:
     ) -> None:
         if bus is None and not via_gateway and ecu_kind != "kombi" and interface not in FPKE_NATIVE_INTERFACES:
             raise RuntimeError(
-                tr(
-                    f"Прямое подключение к приборной панели FPK_E (без шлюза J533) требует нативный CAN-адаптер "
-                    f"(CANable / SLCAN / candleLight): поток уровня 8 (0.35 мс/кадр) быстрее, чем пропускает D-PDU/J2534. "
-                    f"Через VAS 6154 / VNCI («{interface}») подключайтесь через шлюз 19 J533 (RAM-мост BURST-GO).",
-                    f"Direct FPK_E bench operations (without a J533 gateway) require a native CAN adapter "
-                    f"(CANable / SLCAN / candleLight): the level-8 stream (0.35 ms/frame) is faster than D-PDU/J2534. "
-                    f"With VAS 6154 / VNCI (“{interface}”), connect through a 19 J533 gateway (RAM-bridge BURST-GO).",
-                )
+                tr("can.fpke.direct_fpk_e_bench_operations_without_j533", interface=interface)
             )
         self.port = port
         self.interface = interface
@@ -1315,6 +1382,7 @@ class FpkeCanLink:
         self._resolved_saved_return: tuple[str, int] | None = None
         self.sw_profile = sw_profile.strip().lower() if sw_profile else None
         self._explicit_sw_profile: str | None = self.sw_profile
+        self._fallback_sw_profile: str | None = None
         self._stack_profile_verified: bool = False
         self.is_closed = False
         self.level8_active = False
@@ -1566,10 +1634,7 @@ class FpkeCanLink:
         """Enable or disable periodic KL15 ignition broadcast (`0x3C0` + `0x663` + `0x585` + `0x3BE`)."""
         if self.via_gateway:
             raise RuntimeError(
-                tr(
-                    "Стендовая эмуляция зажигания KL15 (Komfort CAN) запрещена в режиме подключения через шлюз J533 (OBD).",
-                    "Bench Komfort CAN KL15 ignition spoofing is not allowed when connected via J533 gateway (OBD).",
-                )
+                tr("can.fpke.bench_komfort_can_kl15_ignition_spoofing_not")
             )
         if enabled:
             self.start_keepalive()
@@ -1617,10 +1682,7 @@ class FpkeCanLink:
         """Start background gauge signal generator (`0x31B`, `0x107`, `0x640`, `0x647`, `0x040`) with E2E CRC8H2F."""
         if self.via_gateway:
             raise RuntimeError(
-                tr(
-                    "Стендовая симуляция движения и стрелок (Komfort CAN) запрещена в режиме подключения через шлюз J533 (OBD).",
-                    "Bench Komfort CAN drive/gauge simulation is not allowed when connected via J533 gateway (OBD).",
-                )
+                tr("can.fpke.bench_komfort_can_drive_gauge_simulation_not")
             )
         if auto_sweep is not None:
             self.sim_auto_sweep = bool(auto_sweep)
@@ -2081,8 +2143,16 @@ def _managed_fpke_link(
     keep_open: bool = False,
     via_gateway: bool = False,
     ecu_kind: str = "fpke",
+    sw_profile: str | None = None,
+    fallback_sw_profile: str | None = None,
 ) -> Iterator[FpkeCanLink]:
     """Yield an `FpkeCanLink`, keeping it open on exit when `keep_open=True` or when reusing an active session."""
+    norm_sw = fpke_get_profile(sw_profile)["name"] if sw_profile else None
+    norm_fb = (
+        fallback_sw_profile.strip().lower()
+        if (fallback_sw_profile and fallback_sw_profile.strip().lower() in FPKE_PROFILES)
+        else None
+    )
     active = get_active_fpke_link(port, interface, ecu_kind=ecu_kind)
     reused = (
         active is not None
@@ -2090,7 +2160,7 @@ def _managed_fpke_link(
         and (bus is None or getattr(active, "bus", None) is bus)
     )
     if keep_open or reused:
-        yield open_or_reuse_fpke_link(
+        lnk = open_or_reuse_fpke_link(
             port,
             interface=interface,
             log_path=log_path,
@@ -2098,6 +2168,14 @@ def _managed_fpke_link(
             via_gateway=via_gateway,
             ecu_kind=ecu_kind,
         )
+        if norm_sw is not None:
+            lnk._explicit_sw_profile = norm_sw
+            lnk.sw_profile = norm_sw
+            lnk._stack_profile_verified = False
+            lnk._resolved_saved_return = None
+        if norm_fb is not None:
+            lnk._fallback_sw_profile = norm_fb
+        yield lnk
     else:
         with FpkeCanLink(
             port,
@@ -2106,7 +2184,9 @@ def _managed_fpke_link(
             bus=bus,
             via_gateway=via_gateway,
             ecu_kind=ecu_kind,
+            sw_profile=norm_sw,
         ) as link:
+            link._fallback_sw_profile = norm_fb
             yield link
 
 
@@ -2122,6 +2202,8 @@ def _managed_fpke_session(
     gateway_bridge: bool = False,
     gateway_channel: int = 0,
     needs_level8: bool = True,
+    sw_profile: str | None = None,
+    fallback_sw_profile: str | None = None,
     reporter: OperationReporter = NULL_REPORTER,
 ) -> Iterator[tuple[FpkeCanLink, bool]]:
     """Open an FPK_E CAN session over either direct CAN or a J533 gateway (with automatic Level-2 RAM-Bridge).
@@ -2134,6 +2216,12 @@ def _managed_fpke_session(
         Otherwise, enters `J533CanBridge` (`ch3 Diag CAN ↔ ch{gateway_channel}`) so 29-bit `0x1BFCA2xx`/`0x17FA0E14`
         pass transparently, runs the operation, and resets J533 cleanly back to Application on exit (`bridged=True`).
     """
+    norm_sw = fpke_get_profile(sw_profile)["name"] if sw_profile else None
+    norm_fb = (
+        fallback_sw_profile.strip().lower()
+        if (fallback_sw_profile and fallback_sw_profile.strip().lower() in FPKE_PROFILES)
+        else None
+    )
     if not via_gateway:
         with _managed_fpke_link(
             port,
@@ -2142,6 +2230,8 @@ def _managed_fpke_session(
             bus=bus,
             keep_open=keep_open,
             via_gateway=False,
+            sw_profile=norm_sw,
+            fallback_sw_profile=norm_fb,
         ) as link:
             yield link, False
         return
@@ -2154,6 +2244,8 @@ def _managed_fpke_session(
             bus=bus,
             keep_open=keep_open,
             via_gateway=True,
+            sw_profile=norm_sw,
+            fallback_sw_profile=norm_fb,
         ) as link:
             yield link, False
         return
@@ -2162,7 +2254,9 @@ def _managed_fpke_session(
     close_active_fpke_link()
     gateway_sends_stream = gateway_bridge and bus is None and interface not in FPKE_NATIVE_INTERFACES
     burst_profile: str | None = None
-    probe = FpkeCanLink(port, interface=interface, log_path=log_path, bus=bus, via_gateway=True)
+    probe = FpkeCanLink(port, interface=interface, log_path=log_path, bus=bus, via_gateway=True, sw_profile=norm_sw)
+    probe._fallback_sw_profile = norm_fb
+    keep_probe_open = False
     try:
         already_l8 = False
         try:
@@ -2171,56 +2265,36 @@ def _managed_fpke_session(
             already_l8 = False
         if already_l8:
             reporter.info(
-                tr(
-                    "Уровень доступа 8 уже открыт — работаем напрямую по UDS через шлюз J533 без запуска моста.",
-                    "Vendor level 8 is already active — running directly over J533 UDS without starting the bridge.",
-                )
+                tr("can.fpke.vendor_level_8_already_active_running_directly")
             )
+            if keep_open:
+                set_active_fpke_link(probe)
+                keep_probe_open = True
             yield probe, False
             return
 
         # A VAS 6154 sends one frame per 3-7 ms, too slow for the level-8 stream: the gateway sends it instead, so the
-        # table (which depends on the firmware profile) goes into its RAM with the bridge applet. It is built only for
-        # the profile the cluster reports itself: a guessed one forges the wrong pointer into its RAM.
-        burst_profile = _read_sw_profile(probe) if gateway_sends_stream else None
+        # table (which depends on the firmware profile) goes into its RAM with the bridge applet. When live DIDs are
+        # wiped on a corrupted cluster, fall back to an explicit or backup-inferred profile.
+        burst_profile = (norm_sw or _read_sw_profile(probe) or norm_fb) if gateway_sends_stream else None
         sup_pre = _check_fpke_link_support(probe, reporter=reporter)
         if sup_pre.get("non_continental"):
             raise RuntimeError(
                 str(
                     sup_pre.get("warning")
-                    or tr(
-                        "Подключена приборная панель стороннего производителя (Bosch / Magneti Marelli / Visteon / JCI). "
-                        "Модуль FPK_E поддерживает только приборные панели Continental RH850.",
-                        "Connected instrument cluster is not a Continental unit (Bosch / Magneti Marelli / Visteon / JCI). "
-                        "The FPK_E module only supports Continental RH850 instrument clusters.",
-                    )
+                    or tr("can.fpke.connected_instrument_cluster_not_continental_unit")
                 )
             )
     finally:
-        probe.close()
+        if not keep_probe_open and not probe.is_closed:
+            probe.close()
     if gateway_sends_stream and burst_profile is None:
         raise RuntimeError(
-            tr(
-                "Панель приборов не сообщила версию ПО (нет ответа на UDS 22 F189 / F187), а без неё шлюзу J533 "
-                "нельзя загрузить поток уровня 8. Включите зажигание (KL15), дождитесь, пока панель проснётся, "
-                "и повторите.",
-                "The instrument cluster did not report its software version (no answer to UDS 22 F189 / F187), "
-                "and the J533 gateway cannot be given the level-8 stream without it. Switch the ignition (KL15) "
-                "on, wait for the cluster to wake up, and retry.",
-            )
+            tr("can.fpke.instrument_cluster_did_not_report_its_software")
         )
     if not gateway_bridge:
         raise RuntimeError(
-            tr(
-                "Для доступа уровня 8 к памяти панели приборов FPK_E через шлюз требуется шлюз "
-                "Continental 3Q0 907 530 и адаптер с произвольным raw CAN (CANable / SLCAN / candleLight или "
-                "VNCI, принимающий в RawMode все идентификаторы) для запуска прозрачного RAM-моста — либо прямое "
-                "подключение к CAN панели приборов (T18).",
-                "Keyless level-8 access to an FPK_E instrument cluster through a gateway requires a Continental "
-                "3Q0 907 530 gateway and an adapter with arbitrary raw CAN (CANable / SLCAN / candleLight, or a "
-                "VNCI whose RawMode receives every identifier) for the transparent RAM bridge — or a direct "
-                "connection to the cluster CAN bus (T18).",
-            )
+            tr("can.fpke.keyless_level_8_access_fpk_e_instrument")
         )
 
     from contitool.can.bridge import j533_can_bridge
@@ -2247,8 +2321,10 @@ def _managed_fpke_session(
             log_path=log_path,
             bus=bridge.bus,
             via_gateway=False,
-            sw_profile=burst_profile,
+            sw_profile=norm_sw or burst_profile,
         ) as br_link:
+            br_link._explicit_sw_profile = norm_sw
+            br_link._fallback_sw_profile = norm_fb
             if burst_profile:
                 br_link.gateway_burst = bridge.fire_burst
                 br_link.gateway_burst_profile = burst_profile
@@ -2300,6 +2376,19 @@ def can_fpke_run_level8_action(
 # ────────────────────────────── Protocol Primitives (Level 8, FD11, 0x23, 0x3D) ──────────────────────────────
 
 
+def _reenter_session_1060(link: FpkeCanLink) -> None:
+    """Re-enter vendor session `10 60` after an `S3` timeout (`NRC 0x7F`), re-authenticating Kombi `FD11 SL 7` if cached."""
+    link.request_uds(b"\x10\x03", 0x50, timeout=1.5)
+    link.request_uds(b"\x10\x60", 0x50, timeout=1.5)
+    if getattr(link, "ecu_kind", "") == "kombi":
+        sl7_key = getattr(link, "_kombi_sl7_key", None)
+        if isinstance(sl7_key, bytes) and len(sl7_key) == 16:
+            with contextlib.suppress(Exception):
+                from contitool.can.kombi import kombi_authenticate_fd11
+
+                kombi_authenticate_fd11(link, sl7_key, level=7, allow_virgin_fallback=True)
+
+
 def fpke_read_memory_0x23(link: FpkeCanLink, address: int, size: int, *, timeout: float = 4.0) -> bytes:
     """Read `size` bytes at `address` via UDS `23 44 <addr:4BE> <size:4BE>`, verifying SID `0x63` and exact length."""
     req = b"\x23\x44" + address.to_bytes(4, "big") + size.to_bytes(4, "big")
@@ -2309,8 +2398,7 @@ def fpke_read_memory_0x23(link: FpkeCanLink, address: int, size: int, *, timeout
         if exc.nrc != 0x7F:
             raise
         try:
-            link.request_uds(b"\x10\x03", 0x50, timeout=1.5)
-            link.request_uds(b"\x10\x60", 0x50, timeout=1.5)
+            _reenter_session_1060(link)
         except Exception:
             raise exc from None
         resp = link.request_uds(req, 0x63, timeout=timeout)
@@ -2329,8 +2417,7 @@ def fpke_write_memory_0x3d(link: FpkeCanLink, address: int, data: bytes, *, time
         if exc.nrc != 0x7F:
             raise
         try:
-            link.request_uds(b"\x10\x03", 0x50, timeout=1.5)
-            link.request_uds(b"\x10\x60", 0x50, timeout=1.5)
+            _reenter_session_1060(link)
         except Exception:
             raise exc from None
         link.request_uds(req, 0x7D, timeout=timeout)
@@ -2355,7 +2442,7 @@ def _resolve_link_profile(link: FpkeCanLink) -> dict[str, Any]:
 
 
 def _probe_link_sw_profile(link: FpkeCanLink, *, force: bool = False) -> str:
-    """Detect `link.sw_profile` (`'83a'`, `'1703'`, or `'1711'`) via UDS `22 F189` / `22 F187`."""
+    """Detect `link.sw_profile` via UDS `22 F189` / `22 F187`, falling back to backup-inferred `_fallback_sw_profile` if DIDs were erased."""
     explicit = getattr(link, "_explicit_sw_profile", None)
     if explicit in FPKE_PROFILES:
         link.sw_profile = str(explicit)
@@ -2364,28 +2451,47 @@ def _probe_link_sw_profile(link: FpkeCanLink, *, force: bool = False) -> str:
     if not force and cur in FPKE_PROFILES:
         return str(cur)
     detected = _read_sw_profile(link)
+    fallback = getattr(link, "_fallback_sw_profile", None)
+    # If F189 (actual SW version) is missing on the live cluster, a PN-only heuristic (e.g. 83A920800B -> 4320 vs 4192)
+    # is ambiguous — prefer the exact SW profile inferred from the backup DataFlash when available.
+    if not getattr(link, "_last_ident_sw", "") and fallback in FPKE_PROFILES:
+        if fallback != cur:
+            link._stack_profile_verified = False
+            link._resolved_saved_return = None
+        link.sw_profile = str(fallback)
+        return str(fallback)
     if detected:
         if detected != cur:
             link._stack_profile_verified = False
             link._resolved_saved_return = None
         link.sw_profile = detected
         return detected
-    if cur in FPKE_PROFILES:
+    if fallback in FPKE_PROFILES:
+        if fallback != cur:
+            link._stack_profile_verified = False
+            link._resolved_saved_return = None
+        link.sw_profile = str(fallback)
+        return str(fallback)
+    if not force and cur in FPKE_PROFILES:
         return str(cur)
     link.sw_profile = "83a"
     return "83a"
 
 
 def _read_sw_profile(link: FpkeCanLink) -> str | None:
-    """The profile the cluster reports itself in UDS `22 F189` / `22 F187`, or None when it answers neither."""
+    """The profile the cluster reports itself in UDS `22 F189` / `22 F187`, or None when neither is present."""
     f189_str = ""
     f187_str = ""
     with contextlib.suppress(Exception):
         r89 = link.request_uds(b"\x22\xf1\x89", 0x62, timeout=0.8)
-        f189_str = r89[3:].decode("latin1", errors="ignore").strip("\x00 ")
+        f189_str = r89[3:].decode("latin1", errors="ignore").strip("\x00\xff ")
     with contextlib.suppress(Exception):
         r87 = link.request_uds(b"\x22\xf1\x87", 0x62, timeout=0.8)
-        f187_str = r87[3:].decode("latin1", errors="ignore").strip("\x00 ")
+        f187_str = r87[3:].decode("latin1", errors="ignore").strip("\x00\xff ")
+    if f189_str and not any(ch.isalnum() for ch in f189_str):
+        f189_str = ""
+    if f187_str and not any(ch.isalnum() for ch in f187_str):
+        f187_str = ""
     if f189_str or f187_str:
         link._last_ident_sw = f189_str
         link._last_ident_pn = f187_str
@@ -2495,12 +2601,7 @@ def fpke_verify_level8_control(link: FpkeCanLink) -> bytes:
     if cflash_16[:4] != FPKE_CFLASH_CONTROL_PREFIX:
         link.level8_active = False
         raise RuntimeError(
-            tr(
-                f"Уровень доступа поставщика 8 не установлен: контрольное чтение CFlash вернуло {cflash_16.hex()} "
-                "(ожидался префикс 80 07 F0 10).",
-                f"Vendor level 8 was not established: CFlash control read returned {cflash_16.hex()} "
-                "(expected prefix 80 07 F0 10).",
-            )
+            tr("can.fpke.vendor_level_8_was_not_established_cflash", cflash_16=cflash_16.hex())
         )
     link.level8_active = True
     _refine_link_profile_from_stack(link, force=True)
@@ -2540,12 +2641,9 @@ def fpke_ensure_level8(
     if cflash_16 is not None:
         prof = _resolve_link_profile(link)
         reporter.can_log(
-            tr(
-                f"Уровень доступа 8 уже активен в открытой сессии (CFlash[0:16] = {cflash_16[:4].hex(' ').upper()} …)",
-                f"Vendor level 8 is already active in the open session (CFlash[0:16] = {cflash_16[:4].hex(' ').upper()} …)",
-            )
+            tr("can.fpke.vendor_level_8_already_active_open_session", cflash_16=cflash_16[:4].hex(' ').upper())
         )
-        reporter.info(tr("Уровень доступа 8 подтверждён в открытой сессии", "Vendor level 8 confirmed in open session"))
+        reporter.info(tr("can.fpke.vendor_level_8_confirmed_open_session"))
         return {
             "sw_profile": prof["name"],
             "vendor_level": FPKE_REQUIRED_LEVEL,
@@ -2583,17 +2681,14 @@ def fpke_establish_level8(
     link.start_keepalive()
     if wake_seconds > 0:
         reporter.can_log(
-            tr(
-                f"Имитация сети CAN (NM 1B000010 + 3C0/663/585/3BE) и пробуждение панели приборов ({wake_seconds:.1f} с)…",
-                f"Starting CAN network keepalive (NM 1B000010 + 3C0/663/585/3BE) and waking cluster ({wake_seconds:.1f} s)…",
-            )
+            tr("can.fpke.starting_can_network_keepalive_nm_1b000010_3c0", wake_seconds=f'{wake_seconds:.1f}')
         )
         end_wake = time.monotonic() + wake_seconds
         while time.monotonic() < end_wake:
             reporter.check_cancelled()
             time.sleep(min(0.1, max(0.01, end_wake - time.monotonic())))
 
-    reporter.can_log(tr("UDS 10 03 + SecurityAccess 27 03/04 (+0xB80B) + DID 0514 arming", "UDS 10 03 + SecurityAccess 27 03/04 (+0xB80B) + DID 0514 arming"))
+    reporter.can_log(tr("can.fpke.uds_10_03_securityaccess_27_03_04"))
     try:
         link.request_uds(b"\x10\x03", 0x50, timeout=2.0)
     except TimeoutError:
@@ -2609,19 +2704,13 @@ def fpke_establish_level8(
         link.request_uds(b"\x10\x03", 0x50, timeout=2.0)
     link._stack_profile_verified = False
     if link.gateway_burst is not None:
-        # The gateway holds the stream for one profile: the cluster answering now must report that same one
+        # The gateway holds the stream for one profile: if the cluster still reports DIDs, verify they agree
         want = str(link.gateway_burst_profile).upper()
         live = _read_sw_profile(link)
-        if live != link.gateway_burst_profile:
+        explicit_prof = getattr(link, "_explicit_sw_profile", None)
+        if live is not None and live != link.gateway_burst_profile and explicit_prof != link.gateway_burst_profile:
             raise RuntimeError(
-                tr(
-                    f"Поток уровня 8 не отправлен: шлюз J533 загружен потоком для ПО панели {want}, а панель "
-                    f"сейчас отвечает на UDS 22 F189 / F187: {live.upper() if live else 'нет ответа'}. "
-                    "Повторите операцию.",
-                    f"The level-8 stream was not sent: the J533 gateway holds the stream for cluster software "
-                    f"{want}, but the cluster now answers UDS 22 F189 / F187 with: "
-                    f"{live.upper() if live else 'no answer'}. Retry the operation.",
-                )
+                tr("can.fpke.level_8_stream_was_not_sent_j533", want=want, live=live.upper())
             )
     elif getattr(link, "_explicit_sw_profile", None) is None:
         _probe_link_sw_profile(link, force=True)
@@ -2630,12 +2719,7 @@ def fpke_establish_level8(
         raise RuntimeError(
             str(
                 sup.get("warning")
-                or tr(
-                    "Подключена приборная панель стороннего производителя (Bosch / Magneti Marelli / Visteon / JCI). "
-                    "Модуль FPK_E поддерживает только приборные панели Continental RH850.",
-                    "Connected instrument cluster is not a Continental unit (Bosch / Magneti Marelli / Visteon / JCI). "
-                    "The FPK_E module only supports Continental RH850 instrument clusters.",
-                )
+                or tr("can.fpke.connected_instrument_cluster_not_continental_unit")
             )
         )
     prof = _resolve_link_profile(link)
@@ -2651,12 +2735,7 @@ def fpke_establish_level8(
             sw_lbl = getattr(link, "_last_ident_sw", "")
             unit_lbl = f"{pn_lbl} (SW {sw_lbl})" if sw_lbl else pn_lbl
             raise RuntimeError(
-                tr(
-                    f"Приборная панель {unit_lbl} отклонила UDS SecurityAccess 27 03 (7F 27 {exc.nrc:02X}) "
-                    "и не поддерживает протокол разблокировки памяти Continental FPK_E Level 8 (27 03/04 + DID 0514).",
-                    f"Instrument cluster {unit_lbl} rejected UDS SecurityAccess 27 03 (7F 27 {exc.nrc:02X}) "
-                    "and does not support the Continental FPK_E Level 8 memory unlock protocol (27 03/04 + DID 0514).",
-                )
+                tr("can.fpke.instrument_cluster_unit_lbl_rejected_uds", unit_lbl=unit_lbl, nrc=f'{exc.nrc:02X}')
             ) from exc
         raise
     if len(seed_resp) != 6:
@@ -2702,41 +2781,32 @@ def fpke_establish_level8(
             if raw[:2] in (b"\x14\xed", b"\x14\xee", b"\x14\xef"):
                 pn_lbl = getattr(link, "_last_ident_pn", "") or ""
                 sw_lbl = getattr(link, "_last_ident_sw", "") or ""
-                unit_lbl_ru = (
-                    f"{pn_lbl} (ПО {sw_lbl})"
-                    if (pn_lbl and sw_lbl)
-                    else (pn_lbl or (f"ПО {sw_lbl}" if sw_lbl else "17"))
-                )
-                unit_lbl_en = (
-                    f"{pn_lbl} (SW {sw_lbl})"
-                    if (pn_lbl and sw_lbl)
-                    else (pn_lbl or (f"SW {sw_lbl}" if sw_lbl else "17"))
+                unit_label = (
+                    tr("common.part_with_version", pn=pn_lbl, sw=sw_lbl)
+                    if pn_lbl and sw_lbl
+                    else pn_lbl or (tr("common.software_with_version", sw=sw_lbl) if sw_lbl else '17')
                 )
                 code_hex = raw[:2].hex(" ").upper()
                 raw_hex = raw.hex(" ").upper()
                 raise RuntimeError(
                     tr(
-                        f"Приборная панель {unit_lbl_ru} отклонила EC arming на 0x1BFCA2EE ({code_hex}: {raw_hex}). "
-                        "Это не проблема питания или шины CAN — данная платформа приборной панели (например, "
-                        "AID Gen1 12\" или аналоговая панель MQBA0) не поддерживает протокол доступа Continental FPK_E Level 8.",
-                        f"Instrument cluster {unit_lbl_en} actively rejected EC arming on 0x1BFCA2EE ({code_hex}: {raw_hex}). "
-                        "This is NOT a wiring or power fault — this cluster platform (e.g. Gen1 12\" AID or analog MQBA0) "
-                        "does not support the Continental FPK_E Level 8 access protocol.",
+                        "can.fpke.instrument_cluster_unit_lbl_actively_rejected_ec",
+                        unit_lbl=unit_label,
+                        code_hex=code_hex,
+                        raw_hex=raw_hex,
                     )
                 )
         if armed:
             break
     if not armed:
         raise RuntimeError(
-            tr(
-                "Не получен ответ готовности EC arming (0x1BFCA2EE = 14 02). Проверьте питание панели приборов и шину CAN.",
-                "EC arming readiness (0x1BFCA2EE = 14 02) was not received. Check cluster power and CAN bus.",
-            )
+            tr("can.fpke.ec_arming_readiness_0x1bfca2ee_14_02_was")
         )
     reporter.can_log(
         tr(
-            f"EC arming подтверждён (0x1BFCA2EE = 14 02, профиль {prof_name.upper()}) — отправка {total_burst_frames} кадров потока…",
-            f"EC arming confirmed (0x1BFCA2EE = 14 02, profile {prof_name.upper()}) — sending {total_burst_frames}-frame stream…",
+            "can.fpke.ec_arming_confirmed_0x1bfca2ee_14_02_profile",
+            prof_name=prof_name.upper(),
+            total_burst_frames=total_burst_frames,
         )
     )
 
@@ -2776,37 +2846,48 @@ def fpke_establish_level8(
                 link.send_frame(FPKE_ARM_ID, bytes.fromhex("0600000000000000"), extended=True)
             pn_lbl = getattr(link, "_last_ident_pn", "") or "17"
             sw_lbl = getattr(link, "_last_ident_sw", "") or ""
-            unit_ru = f"{pn_lbl} (ПО {sw_lbl})" if sw_lbl else pn_lbl
-            unit_en = f"{pn_lbl} (SW {sw_lbl})" if sw_lbl else pn_lbl
+            unit = (tr("common.part_with_version", pn=pn_lbl, sw=sw_lbl) if sw_lbl else pn_lbl)
             code_hex = post_raw[:2].hex(" ").upper()
             raise RuntimeError(
                 tr(
-                    f"Приборная панель {unit_ru} отклонила поток данных на 0x1BFCA2EE ({code_hex}: {post_raw.hex(' ').upper()}). "
-                    "Возможна потеря кадров адаптером CAN или несовместимая ревизия ПО.",
-                    f"Instrument cluster {unit_en} rejected the frame stream on 0x1BFCA2EE ({code_hex}: {post_raw.hex(' ').upper()}). "
-                    "Possible CAN adapter frame loss or incompatible firmware revision.",
+                    "can.fpke.instrument_cluster_unit_rejected_frame_stream",
+                    unit=unit,
+                    code_hex=code_hex,
+                    post_raw=post_raw.hex(' ').upper(),
                 )
             )
     link.start_keepalive()
 
     try:
         cflash_control = fpke_verify_level8_control(link)
-    except Exception:
+    except Exception as exc:
         with contextlib.suppress(Exception):
             link.send_frame(FPKE_ARM_ID, bytes.fromhex("0600000000000000"), extended=True)
         with contextlib.suppress(Exception):
             link.request_uds(b"\x11\x01", 0x51, timeout=0.6)
         with contextlib.suppress(Exception):
             link.request_uds(b"\x11\x03", 0x51, timeout=0.6)
+        if isinstance(exc, UdsNegativeResponse) and exc.sid == 0x23 and exc.nrc == 0x33:
+            pn_lbl = getattr(link, "_last_ident_pn", "") or "17"
+            sw_lbl = getattr(link, "_last_ident_sw", "") or ""
+            unit = (tr("common.part_with_version", pn=pn_lbl, sw=sw_lbl) if sw_lbl else pn_lbl)
+            raise RuntimeError(
+                tr(
+                    "can.fpke.memory_read_0x23_was_refused_cluster_unit",
+                    unit=unit,
+                    prof_name=prof_name.upper(),
+                )
+            ) from exc
         raise
     prof = _resolve_link_profile(link)
     reporter.can_log(
         tr(
-            f"Vendor level 8 установлен за {stream_elapsed:.3f} с (CFlash[0:16] = {cflash_control[:4].hex(' ').upper()} …)",
-            f"Vendor level 8 established in {stream_elapsed:.3f} s (CFlash[0:16] = {cflash_control[:4].hex(' ').upper()} …)",
+            "can.fpke.vendor_level_8_established_stream_elapsed_s",
+            stream_elapsed=f'{stream_elapsed:.3f}',
+            cflash_control=cflash_control[:4].hex(' ').upper(),
         )
     )
-    reporter.info(tr("Сессия чтения по CAN открыта", "CAN read session established"))
+    reporter.info(tr("can.fpke.can_read_session_established"))
     return {
         "sw_profile": prof["name"],
         "block_buffer": f"0x{prof['block_buffer']:08X}",
@@ -2852,7 +2933,7 @@ def fpke_authenticate_fd11(
             raise RuntimeError("FD11 06 response CRC-32 mismatch")
     elif resp06 != b"\x6e\xfd\x11":
         raise RuntimeError(f"FD11 06 rejected: {resp06.hex()}")
-    reporter.success(tr("Штатная авторизация FD11 (vendor level 6) подтверждена", "Standard FD11 authentication (vendor level 6) confirmed"))
+    reporter.success(tr("can.fpke.standard_fd11_authentication_vendor_level_6"))
     return identifier
 
 
@@ -2881,15 +2962,10 @@ def _applet_ram_guard(
 
     saved_return = fpke_read_memory_0x23(link, saved_ret_addr, 4)
     if saved_return != exp_caller_ret:
-        for cand_name, cand_prof in FPKE_PROFILES.items():
-            if (
-                int(cand_prof["saved_return"]) == saved_ret_addr
-                and saved_return == int(cand_prof["caller_return"]).to_bytes(4, "little")
-            ):
-                link.sw_profile = cand_name
-                prof = _resolve_link_profile(link)
-                exp_caller_ret = int(prof["caller_return"]).to_bytes(4, "little")
-                break
+        prof = _refine_link_profile_from_stack(link, force=True)
+        saved_ret_addr = int(prof["saved_return"])
+        exp_caller_ret = int(prof["caller_return"]).to_bytes(4, "little")
+        saved_return = fpke_read_memory_0x23(link, saved_ret_addr, 4)
     if saved_return != exp_caller_ret and _scan_live_saved_return(link, prof) is not None:
         prof = _resolve_link_profile(link)
         saved_ret_addr = int(prof["saved_return"])
@@ -3125,10 +3201,7 @@ def fpke_read_region_in_session(
             }
         except (TimeoutError, RuntimeError, UdsNegativeResponse, can.CanError) as exc:
             reporter.warning(
-                tr(
-                    f"Быстрый поток 0x6F1 прерван ({exc}) — автоматический переход на штатное чтение UDS 0x23…",
-                    f"Fast 0x6F1 stream interrupted ({exc}) — falling back to verified UDS 0x23 read…",
-                )
+                tr("can.fpke.fast_0x6f1_stream_interrupted_exc_falling_back", exc=exc)
             )
             link.drain_rx(quick=True)
             link.start_keepalive()
@@ -3150,8 +3223,10 @@ def fpke_read_region_in_session(
             if idx % 16 == 0 or idx + 1 == len(chunks):
                 reporter.can_log(
                     tr(
-                        f"{label or 'UDS 0x23'}: прочитано {len(data):,} / {length:,} байт",
-                        f"{label or 'UDS 0x23'}: read {len(data):,} / {length:,} bytes",
+                        "can.fpke.label_read_data_count_length_bytes",
+                        label=label or 'UDS 0x23',
+                        data_count=f'{len(data):,}',
+                        length=f'{length:,}',
                     )
                 )
         out = bytes(data)
@@ -3261,8 +3336,9 @@ def _read_verified_extra_area(
                 break
             reporter.can_log(
                 tr(
-                    f"Фоновое обращение панели приборов к DataFlash (EEL) во время чтения Extra Area — повтор ({attempt}/{attempts - 1})…",
-                    f"Cluster background DataFlash (EEL) activity during Extra Area read — retrying ({attempt}/{attempts - 1})…",
+                    "can.fpke.cluster_background_dataflash_eel_activity_during",
+                    attempt=attempt,
+                    attempts=attempts - 1,
                 )
             )
             end_wait = time.monotonic() + retry_delay
@@ -3271,10 +3347,7 @@ def _read_verified_extra_area(
                 time.sleep(min(0.05, max(0.01, end_wait - time.monotonic())))
     assert last_exc is not None
     raise RuntimeError(
-        tr(
-            f"Не удалось считать корректную область Extra Area (0xFF300000) после {attempts} попыток ({last_exc}). Повторите чтение.",
-            f"Failed to read valid Extra Area (0xFF300000) after {attempts} attempts ({last_exc}). Please retry.",
-        )
+        tr("can.fpke.failed_read_valid_extra_area_0xff300000_after", attempts=attempts, last_exc=last_exc)
     ) from last_exc
 
 
@@ -3309,8 +3382,9 @@ def _read_verified_dflash(
             return raw, meta
         reporter.can_log(
             tr(
-                f"Фоновое обновление пула EEL во время чтения DataFlash — повторное чтение ({attempt}/{attempts - 1})…",
-                f"Cluster background EEL pool update during DataFlash read — re-reading ({attempt}/{attempts - 1})…",
+                "can.fpke.cluster_background_eel_pool_update_during_dataflash",
+                attempt=attempt,
+                attempts=attempts - 1,
             )
         )
         end_wait = time.monotonic() + retry_delay
@@ -3409,19 +3483,110 @@ def _apply_dflash_hardware_blank_check(
     dflash_meta["sha256"] = hashlib.sha256(dflash_clean).hexdigest()
     reporter.can_log(
         tr(
-            f"Аппаратный FACI Blank-Check (0x71) завершён: стёртых слов {blank_words:,} / {total_words:,} "
-            f"(очищено от шума плавающего затвора: {cleaned_noise_words:,}) — Dflash.bin безопасен для программатора.",
-            f"Hardware FACI Blank-Check (0x71) completed: {blank_words:,} / {total_words:,} blank words "
-            f"(cleaned floating-gate noise: {cleaned_noise_words:,}) — Dflash.bin is programmer-ready.",
+            "can.fpke.hardware_faci_blank_check_0x71_completed_blank",
+            blank_words=f'{blank_words:,}',
+            total_words=f'{total_words:,}',
+            cleaned_noise_words=f'{cleaned_noise_words:,}',
         )
     )
     reporter.info(
         tr(
-            f"DataFlash проверен аппаратным Blank-Check (очищено шумовых слов: {cleaned_noise_words:,})",
-            f"DataFlash hardware Blank-Check verified ({cleaned_noise_words:,} noise words cleaned)",
+            "can.fpke.dataflash_hardware_blank_check_verified_cleaned",
+            cleaned_noise_words=f'{cleaned_noise_words:,}',
         )
     )
     return dflash_clean
+
+
+def _probe_live_cflash_eel_layout(link: FpkeCanLink) -> dict[str, Any] | None:
+    """Read the 24-byte FDL/EEL descriptor and `ID-L` table directly from live CodeFlash via `UDS 0x23`."""
+    for known_off in (0x19F150, 0x1B87C0, 0x1EAB60):
+        with contextlib.suppress(Exception):
+            desc = fpke_read_memory_0x23(link, FPKE_CFLASH_ADDR + known_off, 0x18, timeout=0.8)
+            if len(desc) != 0x18 or desc[0x10:0x18] not in (FDL_POOL_MAGIC_120MHZ, FDL_POOL_MAGIC):
+                continue
+            vblk_blocks, threshold, idl, _ram, n_ids = struct.unpack_from("<HHIIH", desc, 0)
+            _mhz, _fdl_blocks, eel_start, eel_blocks = struct.unpack_from("<HHHH", desc, 0x10)
+            idl_off = idl & 0xFFFFFF
+            if not (0 < vblk_blocks < 64 and 0 < n_ids < 512 and idl_off + 4 * n_ids <= FPKE_CFLASH_SIZE):
+                continue
+            total_idl = 4 * n_ids
+            idl_buf = bytearray()
+            for rel in range(0, total_idl, 480):
+                part = fpke_read_memory_0x23(
+                    link,
+                    FPKE_CFLASH_ADDR + idl_off + rel,
+                    min(480, total_idl - rel),
+                    timeout=1.0,
+                )
+                idl_buf.extend(part)
+            if len(idl_buf) == total_idl:
+                ids = dict(struct.unpack_from("<HH", idl_buf, 4 * i) for i in range(n_ids))
+                vb = vblk_blocks * 64
+                return {
+                    "vb": vb,
+                    "n_vb": (eel_blocks * 64) // vb,
+                    "base": eel_start * 64,
+                    "threshold": threshold,
+                    "ids": ids,
+                }
+    return None
+
+
+def _ensure_session_with_profile_fallback(
+    link: FpkeCanLink,
+    *,
+    frame_delay: float = FPKE_DEFAULT_FRAME_DELAY,
+    wake_seconds: float = 4.0,
+    reporter: OperationReporter = NULL_REPORTER,
+) -> dict[str, Any]:
+    """Establish diagnostic memory access, automatically iterating SW profiles when live DID F189 is blank."""
+    try:
+        return fpke_ensure_level8(
+            link,
+            frame_delay=frame_delay,
+            wake_seconds=wake_seconds,
+            reporter=reporter,
+        )
+    except RuntimeError as first_err:
+        if (
+            getattr(link, "_explicit_sw_profile", None) is not None
+            or getattr(link, "_last_ident_sw", "")
+            or link.gateway_burst is not None
+        ):
+            raise
+        tried: set[str] = {str(getattr(link, "sw_profile", "") or "")}
+        seen_sha: set[str] = set()
+        if getattr(link, "sw_profile", None) in FPKE_PROFILES:
+            seen_sha.add(str(FPKE_PROFILES[str(link.sw_profile)]["template_sha256"]))
+        last_err: Exception = first_err
+        for cand_name, cand_prof in FPKE_PROFILES.items():
+            reporter.check_cancelled()
+            sha = str(cand_prof["template_sha256"])
+            if cand_name in tried or sha in seen_sha:
+                continue
+            tried.add(cand_name)
+            seen_sha.add(sha)
+            reporter.info(
+                tr("can.fpke.missing_f189_identification_trying_sw_profile_cand", cand_name=cand_name)
+            )
+            link._explicit_sw_profile = cand_name
+            link.sw_profile = cand_name
+            try:
+                info = fpke_ensure_level8(
+                    link,
+                    frame_delay=frame_delay,
+                    wake_seconds=0.3,
+                    reporter=reporter,
+                )
+                link._explicit_sw_profile = None
+                _refine_link_profile_from_stack(link, force=True)
+                return info
+            except RuntimeError as exc:
+                last_err = exc
+                continue
+        link._explicit_sw_profile = None
+        raise last_err from first_err
 
 
 def can_fpke_full_read(
@@ -3439,6 +3604,7 @@ def can_fpke_full_read(
     read_cflash: bool = False,
     cflash_bytes: bytes | None = None,
     ident: list[dict[str, str]] | None = None,
+    sw_profile: str | None = None,
     keep_open: bool = False,
     via_gateway: bool = False,
     gateway_bridge: bool = False,
@@ -3484,6 +3650,7 @@ def can_fpke_full_read(
         gateway_bridge=gateway_bridge,
         gateway_channel=gateway_channel,
         needs_level8=True,
+        sw_profile=sw_profile,
         reporter=reporter,
     ) as (link, bridged):
         eff_stream = use_stream and (not via_gateway or bridged)
@@ -3496,20 +3663,15 @@ def can_fpke_full_read(
                 raise RuntimeError(
                     str(
                         sup.get("warning")
-                        or tr(
-                            "Подключена приборная панель стороннего производителя (Bosch / Magneti Marelli / Visteon / JCI). "
-                            "Модуль FPK_E поддерживает только приборные панели Continental RH850.",
-                            "Connected instrument cluster is not a Continental unit (Bosch / Magneti Marelli / Visteon / JCI). "
-                            "The FPK_E module only supports Continental RH850 instrument clusters.",
-                        )
+                        or tr("can.fpke.connected_instrument_cluster_not_continental_unit")
                     )
                 )
             reporter.step(
                 step_no,
                 total_steps,
-                tr("Проверка доступа уровня 8 по CAN", "Checking level 8 CAN access"),
+                tr("can.fpke.checking_level_8_can_access"),
             )
-            exploit_info = fpke_ensure_level8(
+            exploit_info = _ensure_session_with_profile_fallback(
                 link,
                 frame_delay=frame_delay,
                 wake_seconds=eff_wake,
@@ -3522,7 +3684,7 @@ def can_fpke_full_read(
             reporter.step(
                 step_no,
                 total_steps,
-                tr("Чтение конфигурации процессора и проверка IDCODE", "Reading MCU configuration & verifying IDCODE"),
+                tr("can.fpke.reading_mcu_configuration_verifying_idcode"),
             )
             extra_bytes: bytes | None = None
             extra_read_meta: dict[str, Any] = {}
@@ -3566,30 +3728,26 @@ def can_fpke_full_read(
                     }
                     reporter.can_log(
                         tr(
-                            f"Extra Area считана и проверена: IDCODE={extra_info['idcode_spaced']} (IDAUTH принят: {idst_before.hex()} -> {idst_after.hex()})",
-                            f"Extra Area read & verified: IDCODE={extra_info['idcode_spaced']} (IDAUTH accepted: {idst_before.hex()} -> {idst_after.hex()})",
+                            "can.fpke.extra_area_read_verified_idcode_idcode_spaced",
+                            idcode_spaced=extra_info['idcode_spaced'],
+                            idst_before=idst_before.hex(),
+                            idst_after=idst_after.hex(),
                         )
                     )
-                    reporter.info(tr("Конфигурация процессора считана, IDCODE подтверждён", "MCU configuration read, IDCODE verified"))
+                    reporter.info(tr("can.fpke.mcu_configuration_read_idcode_verified"))
                 except Exception as extra_exc:
                     if sup["verified"]:
                         raise
                     idauth_info = {"accepted": False, "skipped": True, "error": str(extra_exc)}
                     reporter.warning(
-                        tr(
-                            f"Чтение Extra Area пропущено на неподтверждённой версии ПО ({extra_exc}) — продолжаем чтение DataFlash по UDS 0x23…",
-                            f"Skipping Extra Area on unverified software version ({extra_exc}) — continuing DataFlash read via UDS 0x23…",
-                        )
+                        tr("can.fpke.skipping_extra_area_unverified_software_version", extra_exc=extra_exc)
                     )
 
                 step_no += 1
                 reporter.step(
                     step_no,
                     total_steps,
-                    tr(
-                        "Чтение DataFlash (64 КБ) и аппаратный Blank-Check" if (blank_check_dflash and idauth_unlocked) else "Чтение DataFlash (64 КБ)",
-                        "Reading DataFlash (64 KB) & hardware Blank-Check" if (blank_check_dflash and idauth_unlocked) else "Reading DataFlash (64 KB)",
-                    ),
+                    (tr("can.fpke.reading_dataflash_64_kb_hardware_blank_check") if blank_check_dflash and idauth_unlocked else tr("can.fpke.reading_dataflash_64_kb")),
                 )
                 dflash_bytes, dflash_read_meta = _read_verified_dflash(
                     link,
@@ -3613,23 +3771,13 @@ def can_fpke_full_read(
                         dflash_read_meta["blank_checked"] = False
                         dflash_read_meta["blank_check_error"] = str(bc_exc)
                         reporter.warning(
-                            tr(
-                                f"Аппаратный Blank-Check DataFlash не выполнен на неподтверждённой версии ПО ({bc_exc}). "
-                                "Сохранён сырой CPU-дамп — НЕ записывайте его напрямую программатором в MCU (запись через ContiTool безопасна).",
-                                f"Hardware DataFlash Blank-Check failed on unverified SW ({bc_exc}). "
-                                "Saved raw CPU dump — DO NOT flash it directly with an external programmer (ContiTool CAN write remains safe).",
-                            )
+                            tr("can.fpke.hardware_dataflash_blank_check_failed_unverified_sw", bc_exc=bc_exc)
                         )
                 else:
                     dflash_read_meta["blank_checked"] = False
                     if blank_check_dflash and not idauth_unlocked:
                         reporter.warning(
-                            tr(
-                                "Аппаратный Blank-Check DataFlash пропущен (IDAUTH не разблокирован). "
-                                "Сохранён сырой CPU-дамп — НЕ записывайте его напрямую программатором в MCU (запись через ContiTool безопасна).",
-                                "Hardware DataFlash Blank-Check skipped (IDAUTH not unlocked). "
-                                "Saved raw CPU dump — DO NOT flash it directly with an external programmer (ContiTool CAN write remains safe).",
-                            )
+                            tr("can.fpke.hardware_dataflash_blank_check_skipped_idauth_not")
                         )
                 atomic_write(dflash_path, dflash_bytes)
             finally:
@@ -3643,7 +3791,7 @@ def can_fpke_full_read(
             opt_results: dict[str, Any] = {}
             if read_uflash:
                 step_no += 1
-                reporter.step(step_no, total_steps, tr("Чтение Uflash (32 КБ)", "Reading Uflash (32 KB)"))
+                reporter.step(step_no, total_steps, tr("can.fpke.reading_uflash_32_kb"))
                 uf_bytes, uf_meta = fpke_read_region_in_session(
                     link,
                     mode="uflash",
@@ -3660,7 +3808,7 @@ def can_fpke_full_read(
 
             if read_bflash:
                 step_no += 1
-                reporter.step(step_no, total_steps, tr("Чтение Bflash (96 КБ)", "Reading Bflash (96 KB)"))
+                reporter.step(step_no, total_steps, tr("can.fpke.reading_bflash_96_kb"))
                 bf_bytes, bf_meta = fpke_read_region_in_session(
                     link,
                     mode="bflash",
@@ -3677,7 +3825,7 @@ def can_fpke_full_read(
 
             if read_cflash:
                 step_no += 1
-                reporter.step(step_no, total_steps, tr("Чтение CodeFlash (2 МБ)", "Reading CodeFlash (2 MB)"))
+                reporter.step(step_no, total_steps, tr("can.fpke.reading_codeflash_2_mb"))
                 cf_bytes_read, cf_meta = fpke_read_region_in_session(
                     link,
                     mode="direct",
@@ -3698,7 +3846,7 @@ def can_fpke_full_read(
             reporter.step(
                 step_no,
                 total_steps,
-                tr("Разбор данных DataFlash", "Analyzing DataFlash records"),
+                tr("can.fpke.analyzing_dataflash_records"),
             )
             from contitool.core.fpke import extract_fpke_immo_passport
 
@@ -3769,10 +3917,7 @@ def can_fpke_full_read(
             }
             atomic_write(report_path, (json.dumps(report, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
             reporter.success(
-                tr(
-                    f"Память блока считана за {report['wall_s']:.1f} с. Папка: {out_dir}",
-                    f"ECU memory read in {report['wall_s']:.1f} s. Folder: {out_dir}",
-                )
+                tr("can.fpke.ecu_memory_read_wall_s_s_folder", wall_s=f"{report['wall_s']:.1f}", out_dir=out_dir)
             )
             return report
         finally:
@@ -3795,6 +3940,7 @@ def can_fpke_read_region(
     fd11_key_hex: str | None = None,
     output_path: Path | None = None,
     session_dir: Path | None = None,
+    sw_profile: str | None = None,
     keep_open: bool = False,
     via_gateway: bool = False,
     gateway_bridge: bool = False,
@@ -3848,6 +3994,7 @@ def can_fpke_read_region(
         gateway_bridge=gateway_bridge,
         gateway_channel=gateway_channel,
         needs_level8=(mode != "known-key"),
+        sw_profile=sw_profile,
         reporter=reporter,
     ) as (link, bridged):
         eff_stream = use_stream and mode != "known-key" and (not via_gateway or bridged)
@@ -3860,12 +4007,12 @@ def can_fpke_read_region(
                 link.start_keepalive()
                 if eff_wake > 0 and not via_gateway:
                     time.sleep(eff_wake)
-                reporter.step(1, 2, tr("Штатная авторизация FD11", "Standard FD11 authentication"))
+                reporter.step(1, 2, tr("can.fpke.standard_fd11_authentication"))
                 fd11_id = fpke_authenticate_fd11(link, key_bytes, reporter=reporter)
                 access_info: dict[str, Any] = {"exploit": False, "vendor_level": 6, "fd11_identifier": fd11_id}
             else:
-                reporter.step(1, 2, tr("Проверка доступа уровня 8 по CAN", "Checking level 8 CAN access"))
-                access_info = fpke_ensure_level8(
+                reporter.step(1, 2, tr("can.fpke.checking_level_8_can_access"))
+                access_info = _ensure_session_with_profile_fallback(
                     link,
                     frame_delay=frame_delay,
                     wake_seconds=eff_wake,
@@ -3899,7 +4046,11 @@ def can_fpke_read_region(
                 idauth_unlocked = True
                 idauth_meta = {"idst_before": idst_before.hex(), "idst_after_idcode": idst_after.hex()}
 
-            reporter.step(2, 2, tr(f"Чтение памяти 0x{eff_source:08X} ({eff_length:,} Б)", f"Reading memory 0x{eff_source:08X} ({eff_length:,} B)"))
+            reporter.step(2, 2, tr(
+                "can.fpke.reading_memory_0x_eff_source_eff_length",
+                eff_source=f'{eff_source:08X}',
+                eff_length=f'{eff_length:,}',
+            ))
             try:
                 if eff_source == FPKE_EXTRA_ADDR and eff_length >= 0x80 and hw_mode == "bflash":
                     data, read_meta = _read_verified_extra_area(
@@ -4001,9 +4152,9 @@ def fpke_run_procedure(
         info = fpke_ensure_level8(link, frame_delay=frame_delay, wake_seconds=wake_seconds, reporter=reporter)
         reused = bool(info.get("reused_session"))
         msg = (
-            tr("Доступ уровня 8 уже открыт.", "Access level 8 is already unlocked.")
+            tr("can.fpke.access_level_8_already_unlocked")
             if reused
-            else tr("Доступ уровня 8 успешно открыт.", "Access level 8 unlocked.")
+            else tr("can.fpke.access_level_8_unlocked")
         )
         reporter.success(msg)
         return {"procedure": proc_id, "ok": True, "summary": msg, "details": info}
@@ -4030,22 +4181,26 @@ def fpke_run_procedure(
         lock_mins = list(st_02ef[:6])
         max_lock = max(lock_mins) if lock_mins else 0
         mode_txt = {
-            1: tr("заводской режим", "virgin mode"),
-            2: tr("рабочий режим", "normal mode"),
-            3: tr("обучение ключей", "key learning mode"),
-        }.get(mode_fam, tr(f"режим {mode_fam}", f"mode {mode_fam}"))
+            1: tr("can.fpke.virgin_mode"),
+            2: tr("can.fpke.normal_mode"),
+            3: tr("can.fpke.key_learning_mode"),
+        }.get(mode_fam, tr("can.fpke.mode_mode_fam", mode_fam=mode_fam))
         lock_txt = (
-            tr(f"таймер блокировки: {max_lock} мин", f"lockout timer: {max_lock} min")
+            tr("can.fpke.lockout_timer_max_lock_min", max_lock=max_lock)
             if max_lock > 0
-            else tr("блокировок нет", "no lockouts")
+            else tr("can.fpke.no_lockouts")
         )
         pc_txt = f" • PowerClass: {p_class_hex}" if p_class_hex else ""
         msg = tr(
-            f"Иммобилайзер: {mode_txt}{pc_txt} • Ключей: {learned} (свободно: {rem_keys}) • {lock_txt}",
-            f"Immobilizer: {mode_txt}{pc_txt} • Keys: {learned} (free: {rem_keys}) • {lock_txt}",
+            "can.fpke.immobilizer_mode_txt_pc_txt_keys_learned",
+            mode_txt=mode_txt,
+            pc_txt=pc_txt,
+            learned=learned,
+            rem_keys=rem_keys,
+            lock_txt=lock_txt,
         )
         if cp_cnt:
-            msg += tr(f" • Счётчик CP: {cp_cnt}", f" • CP counter: {cp_cnt}")
+            msg += tr("can.fpke.cp_counter_cp_cnt", cp_cnt=cp_cnt)
         reporter.info(msg)
         return {
             "procedure": proc_id,
@@ -4100,22 +4255,27 @@ def fpke_run_procedure(
         if dtcs:
             preview = "; ".join(f"{d['display']} — {d['description']}" for d in dtcs[:2])
             if len(dtcs) > 2:
-                preview += tr(f" и ещё {len(dtcs) - 2}", f" and {len(dtcs) - 2} more")
+                preview += tr("can.fpke.dtcs_count_more", dtcs_count=len(dtcs) - 2)
             msg = tr(
-                f"Найдено ошибок: {len(dtcs)} (активных: {len(active_dtcs)}, в памяти: {len(stored_dtcs)}) — {preview}",
-                f"Found {len(dtcs)} fault(s) ({len(active_dtcs)} active, {len(stored_dtcs)} stored) — {preview}",
+                "can.fpke.found_dtcs_count_fault_s_active_dtcs",
+                dtcs_count=len(dtcs),
+                active_dtcs_count=len(active_dtcs),
+                stored_dtcs_count=len(stored_dtcs),
+                preview=preview,
             )
             reporter.info(
                 tr(
-                    f"Найдено ошибок: {len(dtcs)} (активных: {len(active_dtcs)}, сохранённых: {len(stored_dtcs)})",
-                    f"Found {len(dtcs)} fault(s) ({len(active_dtcs)} active, {len(stored_dtcs)} stored)",
+                    "can.fpke.found_dtcs_count_fault_s_active_dtcs_2",
+                    dtcs_count=len(dtcs),
+                    active_dtcs_count=len(active_dtcs),
+                    stored_dtcs_count=len(stored_dtcs),
                 )
             )
             for d in dtcs:
-                state_lbl = tr("активна", "active") if d["active"] else tr("в памяти", "stored")
+                state_lbl = tr("common.active") if d["active"] else tr("common.stored")
                 reporter.info(f"  [{state_lbl}] {d['display']} — {d['description']}")
         else:
-            msg = tr("Ошибок в памяти блока нет.", "No trouble codes stored in the unit.")
+            msg = tr("can.fpke.no_trouble_codes_stored_unit")
             reporter.info(msg)
         return {
             "procedure": proc_id,
@@ -4129,7 +4289,7 @@ def fpke_run_procedure(
 
     if proc_id == "clear_dtc":
         link.request_uds(b"\x14\xff\xff\xff", 0x54, timeout=3.0)
-        msg = tr("Ошибки блока сброшены.", "Fault codes cleared.")
+        msg = tr("common.fault_codes_cleared")
         reporter.success(msg)
         return {"procedure": proc_id, "ok": True, "summary": msg}
 
@@ -4143,10 +4303,7 @@ def fpke_run_procedure(
                 if raw_id not in (b"\x00" * 4, b"\xff" * 4):
                     coil_id = raw_id.hex().upper()
         if coil_id:
-            msg = tr(
-                f"Штатная катушка: обнаружен транспондер ID {coil_id}.",
-                f"Stock LF coil: transponder ID {coil_id} detected.",
-            )
+            msg = tr("can.fpke.stock_lf_coil_transponder_id_coil_id", coil_id=coil_id)
             reporter.info(msg)
             return {"procedure": proc_id, "ok": True, "summary": msg, "coil_key_id": coil_id, "raw": coil_id.lower()}
 
@@ -4157,12 +4314,9 @@ def fpke_run_procedure(
             r_res = link.request_uds(b"\x31\x03\x04\x3d", 0x71, timeout=4.0)
         tail = r_res[4:] if len(r_res) > 4 else r_start[4:]
         if not tail or all(b == 0 for b in tail):
-            msg = tr("Опрос считывателя ключей выполнен (транспондер не поднесён).", "Key reader polled (no transponder detected).")
+            msg = tr("can.fpke.key_reader_polled_no_transponder_detected")
         else:
-            msg = tr(
-                f"Опрос считывателя ключей выполнен (ответ: {tail.hex(' ').upper()}).",
-                f"Key reader polled (response: {tail.hex(' ').upper()}).",
-            )
+            msg = tr("can.fpke.key_reader_polled_response_tail", tail=tail.hex(' ').upper())
         reporter.info(msg)
         return {"procedure": proc_id, "ok": True, "summary": msg, "coil_key_id": None, "raw": r_res.hex()}
 
@@ -4171,12 +4325,9 @@ def fpke_run_procedure(
         r_pre = link.request_uds(b"\x31\x01\x02\x03", 0x71, timeout=3.0)
         tail = r_pre[4:]
         msg = (
-            tr("Условия программирования выполнены (блокировок нет).", "Programming preconditions met (clear).")
+            tr("can.fpke.programming_preconditions_met_clear")
             if not tail or all(b == 0 for b in tail)
-            else tr(
-                f"Есть ограничения условий программирования: {tail.hex(' ').upper()}",
-                f"Programming precondition restrictions: {tail.hex(' ').upper()}",
-            )
+            else tr("can.fpke.programming_precondition_restrictions_tail", tail=tail.hex(' ').upper())
         )
         reporter.info(msg)
         return {"procedure": proc_id, "ok": True, "summary": msg, "raw": r_pre.hex()}
@@ -4184,14 +4335,14 @@ def fpke_run_procedure(
     if proc_id == "cp_activate":
         link.request_uds(b"\x10\x03", 0x50, timeout=2.0)
         link.request_uds(bytes.fromhex("2f034803ff000000"), 0x6F, timeout=3.0)
-        msg = tr("Защита компонентов принудительно активирована.", "Component protection forced active.")
+        msg = tr("can.fpke.component_protection_forced_active")
         reporter.info(msg)
         return {"procedure": proc_id, "ok": True, "summary": msg}
 
     if proc_id == "ecu_reset":
         link.request_uds(b"\x11\x02", 0x51, timeout=2.0)
         link.level8_active = False
-        msg = tr("Команда отправлена — блок перезагружается.", "Reset command sent — unit is restarting.")
+        msg = tr("can.fpke.reset_command_sent_unit_restarting")
         reporter.info(msg)
         return {"procedure": proc_id, "ok": True, "summary": msg}
 
@@ -4250,29 +4401,32 @@ def fpke_coil_poll_transponder(
         tp_known = True
 
     mode_txt = {
-        1: tr("заводской (0)", "virgin (0)"),
-        2: tr("рабочий (1–2)", "normal (1–2)"),
-        3: tr("обучение ключей (3–5)", "key learning (3–5)"),
-    }.get(mode_fam, tr(f"режим {mode_fam}", f"mode {mode_fam}"))
+        1: tr("can.fpke.virgin_0"),
+        2: tr("can.fpke.normal_1_2"),
+        3: tr("can.fpke.key_learning_3_5"),
+    }.get(mode_fam, tr("can.fpke.mode_mode_fam", mode_fam=mode_fam))
     if coil_key_id:
         if tp_known:
-            state_tag = tr("свой обученный", "known/learned")
+            state_tag = tr("can.fpke.known_learned")
         elif tp_locked:
-            state_tag = tr("ЗАЛОЧЕН под чужое авто — б/у", "LOCKED to another vehicle — used")
+            state_tag = tr("can.fpke.locked_another_vehicle_used")
         elif d_02ee is not None:
-            state_tag = tr("чистый / незалочен", "blank / unlocked")
+            state_tag = tr("can.fpke.blank_unlocked")
         else:
             state_tag = ""
         coil_txt = (
-            tr(f"чип в катушке: {coil_key_id} ({state_tag})", f"chip in coil: {coil_key_id} ({state_tag})")
+            tr("can.fpke.chip_coil_coil_key_id_state_tag", coil_key_id=coil_key_id, state_tag=state_tag)
             if state_tag
-            else tr(f"чип в катушке: {coil_key_id}", f"chip in coil: {coil_key_id}")
+            else tr("can.fpke.chip_coil_coil_key_id", coil_key_id=coil_key_id)
         )
     else:
-        coil_txt = tr("чип в катушке не обнаружен", "no chip detected in coil")
+        coil_txt = tr("can.fpke.no_chip_detected_coil")
     msg = tr(
-        f"Катушка LF: {coil_txt} • Режим: {mode_txt} • Обучено: {learned} (осталось: {rem_keys})",
-        f"LF Coil: {coil_txt} • Mode: {mode_txt} • Learned: {learned} (remaining: {rem_keys})",
+        "can.fpke.lf_coil_coil_txt_mode_mode_txt",
+        coil_txt=coil_txt,
+        mode_txt=mode_txt,
+        learned=learned,
+        rem_keys=rem_keys,
     )
     reporter.info(msg)
     return {
@@ -4381,8 +4535,10 @@ def fpke_extract_live_s0_s1_from_coil(
                             eel69_present = immo_flags != 0xFF and bool(immo_flags & 0x01)
                     if ver["valid"] and (expected_crc_a_le is not None or fl_val == 0x03 or (flag_addr is None and eel69_present)):
                         msg = tr(
-                            f"Секрет S0/S1 считан из {src_label} и подтверждён по CRC-32 (A={ver['crc_a_le_hex']}, B={ver['crc_b_le_hex']}).",
-                            f"Secret S0/S1 extracted from {src_label} and verified by CRC-32 (A={ver['crc_a_le_hex']}, B={ver['crc_b_le_hex']}).",
+                            "can.fpke.secret_s0_s1_extracted_src_label_verified",
+                            src_label=src_label,
+                            crc_a_le_hex=ver['crc_a_le_hex'],
+                            crc_b_le_hex=ver['crc_b_le_hex'],
                         )
                         reporter.success(msg)
                         return {
@@ -4427,10 +4583,7 @@ def fpke_extract_live_s0_s1_from_coil(
                     if ver["valid"]:
                         hit_addr = page_addr + off
                         src_label = f"RAM scan (0x{hit_addr:08X})"
-                        msg = tr(
-                            f"Секрет S0/S1 найден в {src_label} по совпадению CRC-32 A/B.",
-                            f"Secret S0/S1 found in {src_label} via CRC-32 A/B match.",
-                        )
+                        msg = tr("can.fpke.secret_s0_s1_found_src_label_via", src_label=src_label)
                         reporter.success(msg)
                         return {
                             "ok": True,
@@ -4445,10 +4598,9 @@ def fpke_extract_live_s0_s1_from_coil(
 
     raise RuntimeError(
         tr(
-            f"Слоты A/B ещё не загружены в ОЗУ панели приборов (флаг слотов={last_slots_flag}, состояние={last_recog_state}). "
-            "Приложите рабочий ключ (Ключ 1) к штатной катушке при включённом зажигании, подождите 1–2 с и повторите.",
-            f"Slots A/B are not loaded in cluster RAM yet (slots_flag={last_slots_flag}, recog_state={last_recog_state}). "
-            "Hold a working key (Key 1) against the stock LF coil with ignition ON, wait 1–2 s, and retry.",
+            "can.fpke.slots_b_not_loaded_cluster_ram_yet",
+            last_slots_flag=last_slots_flag,
+            last_recog_state=last_recog_state,
         )
     )
 
@@ -4516,10 +4668,11 @@ def fpke_prepare_additive_coil_learning(
     if not ver["valid"]:
         raise RuntimeError(
             tr(
-                f"Проверка S0/S1 не пройдена: CRC-32(A)={ver['crc_a_le_hex']} (ожидался {ver['expected_crc_a_le_hex']}), "
-                f"CRC-32(B)={ver['crc_b_le_hex']} (ожидался {ver['expected_crc_b_le_hex']}). Подготовка режима дообучения заблокирована.",
-                f"S0/S1 verification failed: CRC-32(A)={ver['crc_a_le_hex']} (expected {ver['expected_crc_a_le_hex']}), "
-                f"CRC-32(B)={ver['crc_b_le_hex']} (expected {ver['expected_crc_b_le_hex']}). Refusing to enter additive mode.",
+                "can.fpke.s0_s1_verification_failed_crc_32_crc",
+                crc_a_le_hex=ver['crc_a_le_hex'],
+                expected_crc_a_le_hex=ver['expected_crc_a_le_hex'],
+                crc_b_le_hex=ver['crc_b_le_hex'],
+                expected_crc_b_le_hex=ver['expected_crc_b_le_hex'],
             )
         )
 
@@ -4537,7 +4690,7 @@ def fpke_prepare_additive_coil_learning(
 
     target_allowed = max(cur_learned + 1, min(8, int(allowed_keys)))
     if target_allowed > 8:
-        raise RuntimeError(tr("Все 8 слотов ключей уже заняты.", "All 8 key slots are already full."))
+        raise RuntimeError(tr("common.all_8_key_slots_already_full"))
 
     link.request_uds(b"\x10\x60", 0x50, timeout=2.0)
 
@@ -4556,7 +4709,7 @@ def fpke_prepare_additive_coil_learning(
             cur_learned = ram_learned
             target_allowed = max(cur_learned + 1, min(8, int(allowed_keys)))
             if target_allowed > 8:
-                raise RuntimeError(tr("Все 8 слотов ключей уже заняты.", "All 8 key slots are already full."))
+                raise RuntimeError(tr("common.all_8_key_slots_already_full"))
         # Ensure free slots [cur_learned..7] are 0xFFFFFFFF so 0x13DFA6 treats new blank key as unlearned
         for slot in range(cur_learned, 8):
             r67_raw[slot * 4 : (slot + 1) * 4] = b"\xff\xff\xff\xff"
@@ -4596,12 +4749,10 @@ def fpke_prepare_additive_coil_learning(
     poll = fpke_coil_poll_transponder(link, reporter=reporter)
     free_slots = max(0, target_allowed - cur_learned)
     msg = tr(
-        f"Режим дообучения (режим 5, Способ А) активирован в ОЗУ без удаления старых ключей: "
-        f"сохранено {cur_learned} кл., открыто для добавления: {free_slots} (разрешено: {target_allowed}). "
-        "Приложите только новую болванку к катушке и нажмите «2. Обучить ключ в катушке (40 00)».",
-        f"Additive learning mode (mode 5, Method A) activated in RAM without erasing old keys: "
-        f"preserved {cur_learned} key(s), open for addition: {free_slots} (allowed: {target_allowed}). "
-        "Place only the new blank key on the coil and click “2. Learn key in coil (40 00)”.",
+        "can.fpke.additive_learning_mode_mode_5_method_activated",
+        cur_learned=cur_learned,
+        free_slots=free_slots,
+        target_allowed=target_allowed,
     )
     reporter.success(msg)
     return {
@@ -4645,10 +4796,11 @@ def fpke_start_coil_key_learning(
     if not ver["valid"]:
         raise RuntimeError(
             tr(
-                f"Проверка S0/S1 не пройдена: CRC-32(A)={ver['crc_a_le_hex']} (ожидался {ver['expected_crc_a_le_hex']}), "
-                f"CRC-32(B)={ver['crc_b_le_hex']} (ожидался {ver['expected_crc_b_le_hex']}). Отправка 02F7 заблокирована.",
-                f"S0/S1 verification failed: CRC-32(A)={ver['crc_a_le_hex']} (expected {ver['expected_crc_a_le_hex']}), "
-                f"CRC-32(B)={ver['crc_b_le_hex']} (expected {ver['expected_crc_b_le_hex']}). Refusing to send 02F7.",
+                "can.fpke.s0_s1_verification_failed_crc_32_crc_2",
+                crc_a_le_hex=ver['crc_a_le_hex'],
+                expected_crc_a_le_hex=ver['expected_crc_a_le_hex'],
+                crc_b_le_hex=ver['crc_b_le_hex'],
+                expected_crc_b_le_hex=ver['expected_crc_b_le_hex'],
             )
         )
 
@@ -4657,10 +4809,7 @@ def fpke_start_coil_key_learning(
     st_02ef = link.request_uds(b"\x22\x02\xef", 0x62, timeout=2.0)[3:]
     if st_02ef and st_02ef[0] > 0:
         raise RuntimeError(
-            tr(
-                f"Класс 0 (02E3/02F7) заблокирован таймером защиты: осталось {st_02ef[0]} мин.",
-                f"Class 0 (02E3/02F7) lockout timer is active: {st_02ef[0]} min remaining.",
-            )
+            tr("can.fpke.class_0_02e3_02f7_lockout_timer_active", st_02ef=st_02ef[0])
         )
 
     if key_flags & 0x80:
@@ -4680,18 +4829,14 @@ def fpke_start_coil_key_learning(
         force_local_coil=True,
     )
     reporter.info(
-        tr(
-            f"Отправка пакета адаптации 2E 02F7 (87 Б, разрешено ключей: {allowed_keys}, катушка LF)…",
-            f"Sending adaptation block 2E 02F7 (87 B, allowed keys: {allowed_keys}, LF coil)…",
-        )
+        tr("can.fpke.sending_adaptation_block_2e_02f7_87_b", allowed_keys=allowed_keys)
     )
     link.request_uds(req_02f7, 0x6E, timeout=8.0)
     poll = fpke_coil_poll_transponder(link, reporter=reporter)
     msg = tr(
-        f"Режим обучения открыт (2E 02F7 принят): разрешено ключей {allowed_keys}, обучено {poll['learned_keys']}. "
-        "По очереди прикладывайте ключи к катушке и нажимайте «Обучить ключ в катушке».",
-        f"Learning session opened (2E 02F7 accepted): allowed {allowed_keys}, learned {poll['learned_keys']}. "
-        "Place each key on the coil one by one and click “Learn key in coil”.",
+        "can.fpke.learning_session_opened_2e_02f7_accepted_allowed",
+        allowed_keys=allowed_keys,
+        learned_keys=poll['learned_keys'],
     )
     reporter.success(msg)
     return {
@@ -4715,10 +4860,7 @@ def fpke_learn_next_key_on_coil(
     link.request_uds(b"\x10\x03", 0x50, timeout=2.0)
     req = build_fpke_02e1_request(0x40, param & 0xFF)
     reporter.info(
-        tr(
-            "Запуск обучения ключа на штатной катушке (2E 02E1 00 00 40 00) — держите ключ у катушки (~3–5 с)…",
-            "Starting key learning on stock LF coil (2E 02E1 00 00 40 00) — hold key at the coil (~3–5 s)…",
-        )
+        tr("can.fpke.starting_key_learning_stock_lf_coil_2e")
     )
     try:
         link.request_uds(req, 0x6E, timeout=12.0)
@@ -4732,58 +4874,25 @@ def fpke_learn_next_key_on_coil(
             tp_known = bool(diag_poll.get("transponder_known")) if diag_poll else False
             if coil_id and tp_locked and not tp_known:
                 raise RuntimeError(
-                    tr(
-                        f"Обучение ключа в катушке отклонено (NRC 0x25 / 7f2e25): чип в катушке ({coil_id}) "
-                        "ЗАЛОЧЕН под другой автомобиль (б/у транспондер Megamos AES). Штатная катушка не может "
-                        "перезаписать залоченный чип — приложите чистую незалоченную болванку MQB48 / Megamos AES "
-                        "(или Xhorse XT27A / XSMQB1EN).",
-                        f"Key learning in LF coil rejected (NRC 0x25 / 7f2e25): transponder {coil_id} in the coil "
-                        "is LOCKED to another vehicle (used Megamos AES chip). The stock LF coil cannot overwrite "
-                        "a locked transponder — use a blank unlocked MQB48 / Megamos AES chip (or Xhorse XT27A / XSMQB1EN).",
-                    )
+                    tr("can.fpke.key_learning_lf_coil_rejected_nrc_0x25_2", coil_id=coil_id)
                 ) from exc
             if coil_id and tp_known:
                 raise RuntimeError(
-                    tr(
-                        f"Обучение ключа в катушке отклонено (NRC 0x25 / 7f2e25): в катушке находится уже обученный "
-                        f"ключ этого автомобиля ({coil_id}). Уберите рабочий ключ и приложите чистую болванку "
-                        "MQB48 / Megamos AES.",
-                        f"Key learning in LF coil rejected (NRC 0x25 / 7f2e25): transponder {coil_id} is already "
-                        "a learned key of this vehicle. Remove the working key and hold a blank MQB48 / Megamos AES key at the coil.",
-                    )
+                    tr("can.fpke.key_learning_lf_coil_rejected_nrc_0x25_3", coil_id=coil_id)
                 ) from exc
             if not coil_id:
                 raise RuntimeError(
-                    tr(
-                        "Обучение ключа в катушке отклонено (NRC 0x25 / 7f2e25): штатная катушка 125 кГц не видит "
-                        "транспондер Megamos AES (MQB48). Проверьте: (1) это действительно ключ/чип MQB48 "
-                        "(Megamos AES / ID48-AES, а не MQB49/5C вроде 6F0..., обычный ID48 или пустой корпус), "
-                        "(2) ключ плотно приложен к катушке и рядом нет второго ключа.",
-                        "Key learning in LF coil rejected (NRC 0x25 / 7f2e25): the stock 125 kHz coil did not detect "
-                        "any Megamos AES (MQB48) transponder. Verify that (1) the key/chip is MQB48 (Megamos AES / ID48-AES, "
-                        "not MQB49/5C such as 6F0..., legacy ID48, or an empty shell) and (2) the key is held squarely "
-                        "against the coil with no second key nearby.",
-                    )
+                    tr("can.fpke.key_learning_lf_coil_rejected_nrc_0x25_4")
                 ) from exc
             raise RuntimeError(
-                tr(
-                    f"Обучение ключа в катушке отклонено (NRC 0x25 / 7f2e25): чип {coil_id} обнаружен, "
-                    "но запись/фиксация транспондера не завершилась за таймаут. Проверьте совместимость болванки "
-                    "(MQB48 Megamos AES), положение ключа у катушки и секрет S0/S1.",
-                    f"Key learning in LF coil rejected (NRC 0x25 / 7f2e25): transponder {coil_id} was detected, "
-                    "but programming/locking did not complete in time. Check blank compatibility (MQB48 Megamos AES), "
-                    "coil alignment, and S0/S1.",
-                )
+                tr("can.fpke.key_learning_lf_coil_rejected_nrc_0x25", coil_id=coil_id)
             ) from exc
         raise
     poll = fpke_coil_poll_transponder(link, reporter=reporter)
     learned = poll["learned_keys"]
     rem = poll["remaining_keys"]
     ids_str = ", ".join(poll["learned_key_ids"]) if poll["learned_key_ids"] else (poll["coil_key_id"] or "—")
-    msg = tr(
-        f"Ключ успешно обучен через катушку! Обучено: {learned} (осталось: {rem}) • ID: {ids_str}",
-        f"Key learned via LF coil! Learned: {learned} (remaining: {rem}) • ID: {ids_str}",
-    )
+    msg = tr("can.fpke.key_learned_via_lf_coil_learned_learned", learned=learned, rem=rem, ids_str=ids_str)
     reporter.success(msg)
     return {
         "ok": True,
@@ -4837,23 +4946,77 @@ def fpke_finish_coil_key_learning(
     req = build_fpke_02e1_request(0x80, param)
     used_fallback_80_00 = False
     promoted_mode2 = False
+    direct_l8_finalized = False
+
+    def _ensure_l8_for_finish() -> bool:
+        has_l8 = bool(link.level8_active or fpke_check_level8(link) is not None)
+        if not has_l8 and not link.via_gateway:
+            with contextlib.suppress(Exception):
+                fpke_ensure_level8(link, wake_seconds=1.5, reporter=reporter)
+                has_l8 = bool(link.level8_active or fpke_check_level8(link) is not None)
+        return has_l8
 
     def _promote_mode2_if_needed(exc: Exception) -> bool:
         nonlocal promoted_mode2
         if promoted_mode2 or not isinstance(exc, UdsNegativeResponse) or exc.nrc not in (0x7F, 0x22):
             return False
-        if not (link.level8_active or fpke_check_level8(link) is not None):
+        if not _ensure_l8_for_finish():
             return False
         with contextlib.suppress(Exception):
             link.request_uds(b"\x10\x60", 0x50, timeout=2.0)
-            _, r68_base, _ = _detect_fpke_nvm_ram_bases(link)
-            cur_mode = fpke_read_memory_0x23(link, r68_base + 0x49, 1)[0]
-            if cur_mode in (2, 3):
-                fpke_write_memory_0x3d(link, r68_base + 0x49, b"\x05")
-                link.request_uds(b"\x10\x03", 0x50, timeout=2.0)
+            r67_base, r68_base, _ = _detect_fpke_nvm_ram_bases(link)
+            changed = False
+            r67_raw = bytearray(fpke_read_memory_0x23(link, r67_base, 37))
+            if len(r67_raw) == 37 and r67_raw != bytearray(b"\xaa" * 37):
+                cur_allowed = r67_raw[0x20]
+                cur_learned = r67_raw[0x21] & 0x0F
+                if 0 < cur_learned < cur_allowed <= 8:
+                    r67_raw[0x20] = cur_learned
+                    fpke_write_memory_0x3d(link, r67_base, bytes(r67_raw))
+                    changed = True
+            r68_tail = bytearray(fpke_read_memory_0x23(link, r68_base + 0x42, 10))
+            if len(r68_tail) == 10 and r68_tail[7] in (2, 3):
+                r68_tail[7] = 0x05
+                fpke_write_memory_0x3d(link, r68_base + 0x42, bytes(r68_tail))
+                changed = True
+            link.request_uds(b"\x10\x03", 0x50, timeout=2.0)
+            if changed:
                 promoted_mode2 = True
                 return True
-            link.request_uds(b"\x10\x03", 0x50, timeout=2.0)
+        return False
+
+    def _direct_l8_exit_learning_mode() -> bool:
+        """Directly finalize `immo_mode = 1` and wipe `S0/S1` in RAM at Level 8 if `2E 02E1 80 00` is rejected."""
+        nonlocal direct_l8_finalized, kessy_restored
+        if not _ensure_l8_for_finish():
+            return False
+        with contextlib.suppress(Exception):
+            link.request_uds(b"\x10\x60", 0x50, timeout=2.0)
+            r67_base, r68_base, r69_base = _detect_fpke_nvm_ram_bases(link)
+            r67_raw = bytearray(fpke_read_memory_0x23(link, r67_base, 37))
+            if len(r67_raw) == 37 and r67_raw != bytearray(b"\xaa" * 37):
+                cur_learned = r67_raw[0x21] & 0x0F
+                if 0 < cur_learned <= 8 and r67_raw[0x20] != cur_learned:
+                    r67_raw[0x20] = cur_learned
+                    fpke_write_memory_0x3d(link, r67_base, bytes(r67_raw))
+            r68_tail = bytearray(fpke_read_memory_0x23(link, r68_base + 0x42, 10))
+            if len(r68_tail) == 10:
+                if r68_tail[0] in (0xAA, 0xFF):
+                    r68_tail[0] = 0x00
+                else:
+                    r68_tail[0] &= ~0x01  # clear S0/S1 present bit
+                r68_tail[1:7] = b"\x00" * 6
+                r68_tail[7] = 0x01  # immo_mode := 1 (normal mode)
+                if needs_kessy_restore and eff_restore_flags is not None:
+                    cur_b = r68_tail[9]
+                    base_b = 0x00 if cur_b in (0xAA, 0xFF) else (cur_b & 0x3F)
+                    r68_tail[9] = base_b | (eff_restore_flags & 0xC0)
+                    kessy_restored = True
+                fpke_write_memory_0x3d(link, r69_base, b"\xaa" * 32)
+                fpke_write_memory_0x3d(link, r68_base + 0x42, bytes(r68_tail))
+                link.request_uds(b"\x10\x03", 0x50, timeout=2.0)
+                direct_l8_finalized = True
+                return True
         return False
 
     try:
@@ -4862,22 +5025,32 @@ def fpke_finish_coil_key_learning(
         if _promote_mode2_if_needed(exc):
             try:
                 link.request_uds(req, 0x6E, timeout=20.0 if sync_channel3 else 8.0)
-            except Exception:
+            except Exception as retry_exc:
                 if not sync_channel3:
-                    raise
-                link.request_uds(build_fpke_02e1_request(0x80, 0x00), 0x6E, timeout=8.0)
-                used_fallback_80_00 = True
+                    if not _direct_l8_exit_learning_mode():
+                        raise retry_exc from exc
+                else:
+                    if not (isinstance(retry_exc, UdsNegativeResponse) and retry_exc.nrc in (0x7F, 0x22)):
+                        reporter.info(tr("common.node_0x0e_bcm_09_did_not_answer"))
+                    try:
+                        link.request_uds(build_fpke_02e1_request(0x80, 0x00), 0x6E, timeout=8.0)
+                        used_fallback_80_00 = True
+                    except Exception:
+                        if not _direct_l8_exit_learning_mode():
+                            raise
         else:
             if not sync_channel3:
-                raise
-            reporter.info(
-                tr(
-                    "Узел 0x0E (BCM 09) не ответил по каналу 3 (работа на стенде) — завершение обучения командой 80 00…",
-                    "Node 0x0E (BCM 09) did not answer on channel 3 (bench mode) — finishing with 80 00…",
-                )
-            )
-            link.request_uds(build_fpke_02e1_request(0x80, 0x00), 0x6E, timeout=8.0)
-            used_fallback_80_00 = True
+                if not _direct_l8_exit_learning_mode():
+                    raise
+            else:
+                if not (isinstance(exc, UdsNegativeResponse) and exc.nrc in (0x7F, 0x22)):
+                    reporter.info(tr("common.node_0x0e_bcm_09_did_not_answer"))
+                try:
+                    link.request_uds(build_fpke_02e1_request(0x80, 0x00), 0x6E, timeout=8.0)
+                    used_fallback_80_00 = True
+                except Exception:
+                    if not _direct_l8_exit_learning_mode():
+                        raise
 
     if not needs_kessy_restore or kessy_restored:
         link._saved_coil_key_flags = None
@@ -4889,10 +5062,7 @@ def fpke_finish_coil_key_learning(
             key_crc_hex = r_02fa[4:8].hex().upper()
 
     poll = fpke_coil_poll_transponder(link, reporter=reporter)
-    msg = tr(
-        f"Обучение ключей завершено (режим 1, S0/S1 стёрты). Активных ключей: {poll['learned_keys']}.",
-        f"Key learning completed (mode 1, S0/S1 erased). Active keys: {poll['learned_keys']}.",
-    )
+    msg = tr("can.fpke.key_learning_completed_mode_1_s0_s1", learned_keys=poll['learned_keys'])
     reporter.success(msg)
     return {
         "ok": True,
@@ -4903,6 +5073,7 @@ def fpke_finish_coil_key_learning(
         "key_list_crc32": key_crc_hex,
         "used_fallback_80_00": used_fallback_80_00,
         "promoted_mode2": promoted_mode2,
+        "direct_l8_finalized": direct_l8_finalized,
         "kessy_restored": kessy_restored,
         "poll": poll,
     }
@@ -4987,7 +5158,10 @@ def fpke_read_dflash_blank_checked(
                 base_rel = rel + grp * 128
                 for w_idx in range(32):
                     w_pos = base_rel + w_idx * 4
-                    if (bits >> w_idx) & 1:
+                    if (bits >> w_idx) & 1 and not (
+                        offset + w_pos >= FPKE_DFLASH_ICUS_OFFSET
+                        and raw_slice[w_pos : w_pos + 4] == b"\xff\xff\xff\xff"
+                    ):
                         word_mask[w_pos : w_pos + 4] = b"\xff\xff\xff\xff"
                     else:
                         clean_buf[w_pos : w_pos + 4] = b"\xff\xff\xff\xff"
@@ -5034,6 +5208,14 @@ def _build_faci_block_jobs(
                 subset_match = False
 
         if same_programmed:
+            continue
+        if (
+            blk_off >= FPKE_DFLASH_ICUS_OFFSET
+            and live_clean_df[blk_off : blk_off + 64] == b"\xff" * 64
+            and target_clean_df[blk_off : blk_off + 64] == b"\xff" * 64
+        ):
+            # Top 2 KiB (0xF800..0xFFFF, above the 992-block FDL host ceiling) is reserved for ICU-S2 SHE on ICUSD
+            # units: CPU reads return 0xFF while FACI 0x71 sets BCST/protection bits, so never schedule erase/program.
             continue
         if subset_match:
             do_erase = False
@@ -5142,15 +5324,16 @@ def _refuse_slow_adapter_write(interface: str, blocks: int) -> None:
     and a VCI that drops mid-list leaves the cluster with part of the diff."""
     if interface in FPKE_NATIVE_INTERFACES or blocks <= FPKE_SLOW_ADAPTER_MAX_BLOCKS:
         return
-    name_ru = "VAS 6154 / VNCI" if interface == "dpdu" else f"адаптер «{interface}»"
-    name_en = "a VAS 6154 / VNCI" if interface == "dpdu" else f"adapter “{interface}”"
+    adapter_label = (
+        tr("can.fpke.vas_6154_vnci")
+        if interface == 'dpdu'
+        else tr("can.fpke.adapter_interface", interface=interface)
+    )
     raise RuntimeError(tr(
-        f"Запись {blocks} блоков DataFlash через {name_ru} не начата: через этот адаптер разрешено не больше "
-        f"{FPKE_SLOW_ADAPTER_MAX_BLOCKS} блоков за раз. Для большой перезаписи подключите CANable / candleLight "
-        f"(через шлюз или напрямую к T18).",
-        f"Writing {blocks} DataFlash blocks through {name_en} was not started: this adapter is limited to "
-        f"{FPKE_SLOW_ADAPTER_MAX_BLOCKS} blocks per write. For a large rewrite connect a CANable / candleLight "
-        f"(through the gateway or directly to T18).",
+        "can.fpke.writing_blocks_dataflash_blocks_through_name_was",
+        blocks=blocks,
+        name=adapter_label,
+        fpke_slow_adapter_max_blocks=FPKE_SLOW_ADAPTER_MAX_BLOCKS,
     ))
 
 
@@ -5180,6 +5363,8 @@ def fpke_write_dflash_blocks_in_session(
     erased_cnt = 0
     words_cnt = 0
     busy_retries = 0
+    skipped_icus_offsets: list[int] = []
+    warned_icus = False
     reporter.reset_stage_timer()
     reporter.progress(0, len(block_jobs), unit="blk", detail="FACI DataFlash Write")
 
@@ -5221,6 +5406,18 @@ def fpke_write_dflash_blocks_in_session(
                 status, fstatr = struct.unpack_from("<II", raw_res, 0)
                 if status == 1:
                     break
+                if blk_off >= FPKE_DFLASH_ICUS_OFFSET and status in (3, 4):
+                    skipped_icus_offsets.append(blk_off)
+                    if not warned_icus:
+                        warned_icus = True
+                        reporter.warning(
+                            tr(
+                                "can.fpke.dataflash_region_0x_fpke_dflash_icus_offset",
+                                fpke_dflash_icus_offset=f'{FPKE_DFLASH_ICUS_OFFSET:04X}',
+                                fstatr=f'{fstatr:08X}',
+                            )
+                        )
+                    break
                 if status == 4 and not do_erase and attempt < attempts:
                     busy_retries += 1
                     do_erase = True
@@ -5250,23 +5447,27 @@ def fpke_write_dflash_blocks_in_session(
                 )
                 raise RuntimeError(
                     tr(
-                        f"Ошибка записи DataFlash по смещению 0x{blk_off:04X}: {err_lbl} (FSTATR=0x{fstatr:08X}).",
-                        f"DataFlash write error at offset 0x{blk_off:04X}: {err_lbl} (FSTATR=0x{fstatr:08X}).",
+                        "can.fpke.dataflash_write_error_offset_0x_blk_off",
+                        blk_off=f'{blk_off:04X}',
+                        err_lbl=err_lbl,
+                        fstatr=f'{fstatr:08X}',
                     )
                 )
 
-            if do_erase:
-                erased_cnt += 1
-            words_cnt += bin(prog_mask).count("1")
+            if status == 1:
+                if do_erase:
+                    erased_cnt += 1
+                words_cnt += bin(prog_mask).count("1")
             reporter.progress(idx + 1, len(block_jobs), unit="blk", detail=f"0xFF20{blk_off:04X}")
 
     if not guard_state.get("ram_restored"):
         raise RuntimeError("Failed to restore applet RAM after DataFlash write")
     return {
-        "blocks_written": len(block_jobs),
+        "blocks_written": len(block_jobs) - len(skipped_icus_offsets),
         "blocks_erased": erased_cnt,
         "words_programmed": words_cnt,
         "busy_retries": busy_retries,
+        "skipped_icus_offsets": skipped_icus_offsets,
         "payload_sha256": hashlib.sha256(wr_payload).hexdigest(),
         "ram_restored": True,
     }
@@ -5318,9 +5519,9 @@ def fpke_trigger_swresa_reset(
     with contextlib.suppress(Exception):
         link.request_uds(b"\x10\x01", 0x50, timeout=1.5)
         for did, ru_l, en_l, is_hex in (
-            (0xF187, "Номер детали", "Part number", False),
+            (0xF187, *source_pair("labels.can.fpke.part_number"), False),
             (0xF190, "VIN", "VIN", False),
-            (0x0600, "Кодирование", "Coding", True),
+            (0x0600, *source_pair("labels.can.fpke.coding"), True),
         ):
             with contextlib.suppress(Exception):
                 resp = link.request_uds(struct.pack(">BH", 0x22, did), 0x62, timeout=1.2)
@@ -5328,10 +5529,7 @@ def fpke_trigger_swresa_reset(
                 val = raw_v.hex().upper() if is_hex else raw_v.decode("latin1", errors="replace").strip("\x00 ")
                 live_ident.append({"did": f"{did:04X}", "label_ru": ru_l, "label_en": en_l, "value": val})
     reporter.info(
-        tr(
-            "Аппаратный перезапуск приборной панели (SWRESA) выполнен — обновлённые данные загружены в ОЗУ.",
-            "Hardware cluster reset (SWRESA) completed — updated DataFlash records loaded into RAM.",
-        )
+        tr("can.fpke.hardware_cluster_reset_swresa_completed_updated")
     )
     return {
         "method": "swresa_0xfff80a04",
@@ -5353,6 +5551,7 @@ def can_fpke_write_dflash(
     full_rewrite: bool = False,
     allow_foreign: bool = False,
     reset_after: bool = True,
+    sw_profile: str | None = None,
     keep_open: bool = True,
     via_gateway: bool = False,
     gateway_bridge: bool = False,
@@ -5377,28 +5576,22 @@ def can_fpke_write_dflash(
     from contitool.core.kombi import is_kombi_dflash
 
     verify_fpke_self_tests()
-    cand_bytes = Path(candidate_dflash).read_bytes() if isinstance(candidate_dflash, (str, Path)) else bytes(candidate_dflash)
+    cand_path = Path(candidate_dflash) if isinstance(candidate_dflash, (str, Path)) else None
+    cand_bytes = cand_path.read_bytes() if cand_path is not None else bytes(candidate_dflash)
     if is_kombi_dflash(cand_bytes):
         raise ValueError(
-            tr(
-                "Обнаружен дамп приборной панели Kombi VDD (0310 / 2220), а не FPK_E. "
-                "Запись дампа Kombi VDD в FPK_E заблокирована.",
-                "Detected a Kombi VDD (0310 / 2220) dump rather than FPK_E. "
-                "Refusing to write a Kombi VDD dump into an FPK_E cluster.",
-            )
+            tr("can.fpke.detected_kombi_vdd_0310_2220_dump_rather")
         )
     if len(cand_bytes) != FPKE_DFLASH_SIZE or not is_fpke_dflash(cand_bytes):
         raise ValueError(
-            tr(
-                f"Некорректный образ DataFlash FPK_E ({len(cand_bytes)} Б): требуется валидный дамп 65 536 байт с пулом EEL T01.",
-                f"Invalid FPK_E DataFlash image ({len(cand_bytes)} B): expected a valid 65,536-byte EEL T01 dump.",
-            )
+            tr("can.fpke.invalid_fpk_e_dataflash_image_cand_bytes", cand_bytes_count=len(cand_bytes))
         )
     base_bytes = (
         Path(base_dflash).read_bytes()
         if isinstance(base_dflash, (str, Path))
         else (bytes(base_dflash) if base_dflash is not None else None)
     )
+    inferred_sw = fpke_infer_backup_sw_profile(cand_bytes, path=cand_path, cflash_bytes=cflash_bytes)
 
     out_dir = session_dir or default_session_dir(None, "fpke_write")
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -5422,14 +5615,16 @@ def can_fpke_write_dflash(
         gateway_bridge=gateway_bridge,
         gateway_channel=gateway_channel,
         needs_level8=True,
+        sw_profile=sw_profile,
+        fallback_sw_profile=inferred_sw,
         reporter=reporter,
     ) as (link, bridged):
         eff_wake = min(wake_seconds, 2.0) if bridged else wake_seconds
         idauth_unlocked = False
         try:
             # Step 1: Level 8 access
-            reporter.step(1, total_steps, tr("Проверка доступа уровня 8 по CAN", "Checking level 8 CAN access"))
-            access_info = fpke_ensure_level8(
+            reporter.step(1, total_steps, tr("can.fpke.checking_level_8_can_access"))
+            access_info = _ensure_session_with_profile_fallback(
                 link,
                 frame_delay=frame_delay,
                 wake_seconds=eff_wake,
@@ -5441,10 +5636,7 @@ def can_fpke_write_dflash(
             reporter.step(
                 2,
                 total_steps,
-                tr(
-                    "Разблокировка IDAUTH и резервное чтение текущего DataFlash (64 КБ)",
-                    "Unlocking IDAUTH & backing up live DataFlash (64 KB)",
-                ),
+                tr("can.fpke.unlocking_idauth_backing_up_live_dataflash_64"),
             )
             extra_bytes, extra_meta = _read_verified_extra_area(link, label="Extra Area", reporter=reporter)
             atomic_write(extra_path, extra_bytes)
@@ -5455,60 +5647,67 @@ def can_fpke_write_dflash(
             idst_after = fpke_idauth(link, candidate_idcode)
             if idst_after != b"\x00\x00\x00\x00":
                 raise RuntimeError(
-                    tr(
-                        f"Аппаратный IDAUTH отклонил IDCODE приборной панели (IDST={idst_after.hex()}). Запись отменена.",
-                        f"Hardware IDAUTH rejected cluster IDCODE (IDST={idst_after.hex()}). Write aborted.",
-                    )
+                    tr("can.fpke.hardware_idauth_rejected_cluster_idcode_idst_idst", idst_after=idst_after.hex())
                 )
             idauth_unlocked = True
 
-            dflash_before, before_meta = _read_verified_dflash(
+            dflash_before_raw, before_meta = _read_verified_dflash(
                 link,
                 use_stream=False,
                 label="DataFlash (backup)",
                 reporter=reporter,
             )
+            eff_cflash: bytes | dict[str, Any] | None = (
+                cflash_bytes if cflash_bytes is not None else _probe_live_cflash_eel_layout(link)
+            )
+            dflash_before, _ = normalize_fpke_dflash_for_faci(dflash_before_raw, eff_cflash)
             atomic_write(before_path, dflash_before)
-            before_info = analyze_fpke_dflash(dflash_before, cflash_bytes)
-            cand_info = analyze_fpke_dflash(cand_bytes, cflash_bytes)
+            before_info = analyze_fpke_dflash(dflash_before, eff_cflash)
+            cand_info = analyze_fpke_dflash(cand_bytes, eff_cflash)
 
-            # Foreign cluster safety check (FD11 identifier & vendor keys in EEL 0x63)
+            # Foreign cluster safety check (FD11 identifier & vendor keys in EEL 0x63, or sibling ExtraArea IDCODE on recovery)
             live_fd11 = before_info.get("fd11_identifier")
             cand_fd11 = cand_info.get("fd11_identifier")
             if live_fd11 and (not cand_fd11 or live_fd11 != cand_fd11) and not allow_foreign:
                 raise RuntimeError(
                     tr(
-                        f"Отказано в прямой записи чужого дампа DataFlash: идентификатор FD11 в дампе ({cand_fd11 or 'отсутствует'}) "
-                        f"не совпадает с подключённой приборной панелью ({live_fd11}). "
-                        "Для переноса иммо, ключей, пробега и CP используйте вкладку «Перенос из донора».",
-                        f"Refusing to write a foreign cluster DataFlash dump directly: candidate FD11 ({cand_fd11 or 'missing'}) "
-                        f"does not match connected cluster ({live_fd11}). "
-                        "Use the “Donor transfer” tab to transfer immo, keys, odometer, and CP safely.",
+                        "can.fpke.refusing_write_foreign_cluster_dataflash_dump",
+                        cand_fd11=(cand_fd11 or tr("can.fpke.missing")),
+                        live_fd11=live_fd11,
                     )
                 )
+            if not live_fd11 and cand_path is not None and not allow_foreign:
+                sibling_extra = cand_path.parent / "ExtraArea.bin"
+                if sibling_extra.is_file():
+                    sib_raw = b""
+                    with contextlib.suppress(OSError):
+                        sib_raw = sibling_extra.read_bytes()
+                    if len(sib_raw) >= 0x60:
+                        sib_idcode = bytes(sib_raw[0x50:0x60])
+                        if sib_idcode != b"\xff" * 16 and sib_idcode != candidate_idcode:
+                            raise RuntimeError(
+                                tr("can.fpke.refusing_write_foreign_dataflash_backup_mcu_idcode")
+                            )
 
             # Step 3: Hardware Blank-Check & differential block job calculation
             reporter.step(
                 3,
                 total_steps,
-                tr(
-                    "Аппаратный Blank-Check и расчёт изменяемых блоков DataFlash",
-                    "Hardware Blank-Check & calculating DataFlash block updates",
-                ),
+                tr("can.fpke.hardware_blank_check_calculating_dataflash_block"),
             )
-            lay = fpke_eel_layout(cflash_bytes, dflash_before)
+            lay = fpke_eel_layout(eff_cflash, dflash_before)
             vb_sz = lay["vb"]
             n_vb = lay["n_vb"]
             pool_end = lay["base"] + n_vb * vb_sz
 
             ref_base = base_bytes if base_bytes is not None else dflash_before
-            change_summary = summarize_fpke_dflash_changes(ref_base, cand_bytes, cflash_bytes)
-            eel_updates = extract_fpke_eel_updates(ref_base, cand_bytes, cflash_bytes)
-            ref_clean_df, ref_mask = normalize_fpke_dflash_for_faci(ref_base, cflash_bytes)
-            cand_clean_df, cand_mask = normalize_fpke_dflash_for_faci(cand_bytes, cflash_bytes)
+            change_summary = summarize_fpke_dflash_changes(ref_base, cand_bytes, eff_cflash)
+            eel_updates = extract_fpke_eel_updates(ref_base, cand_bytes, eff_cflash)
+            ref_clean_df, ref_mask = normalize_fpke_dflash_for_faci(ref_base, eff_cflash)
+            cand_clean_df, cand_mask = normalize_fpke_dflash_for_faci(cand_bytes, eff_cflash)
             can_smart_append_without_base = False
             if base_bytes is None and not full_rewrite and eel_updates:
-                cand_lay = fpke_eel_layout(cflash_bytes, cand_bytes)
+                cand_lay = fpke_eel_layout(eff_cflash, cand_bytes)
                 if cand_lay["base"] == lay["base"] and cand_lay["vb"] == vb_sz and cand_lay["n_vb"] == n_vb and cand_lay["ids"] == lay["ids"]:
                     _, live_latest_ids = eel_parse_pool(lay, ref_clean_df, ref_mask)
                     _, cand_latest_ids = eel_parse_pool(cand_lay, cand_clean_df, cand_mask)
@@ -5530,7 +5729,7 @@ def can_fpke_write_dflash(
             )
             tail_diff_128_offsets = [
                 off
-                for off in range(pool_end, FPKE_DFLASH_SIZE, 128)
+                for off in range(pool_end, FPKE_DFLASH_ICUS_OFFSET, 128)
                 if ref_clean_df[off : off + 128] != cand_clean_df[off : off + 128]
                 or ref_mask[off : off + 128] != cand_mask[off : off + 128]
             ]
@@ -5546,55 +5745,97 @@ def can_fpke_write_dflash(
                 else:
                     write_mode = "smart_tail_update"
 
-                live_clean_df, live_mask = normalize_fpke_dflash_for_faci(dflash_before, cflash_bytes)
-                live_clean_mut = bytearray(live_clean_df)
-                live_mask_mut = bytearray(live_mask)
-                scanned_eel_offsets: set[int] = set()
-                scanned_tail_offsets: set[int] = set()
-
-                if use_smart_eel or use_smart_both:
-                    blocks_live, _ = eel_parse_pool(lay, live_clean_df, live_mask)
-                    active_nums = {b["vb"] for b in blocks_live if b["state"] == "active"}
-                    ring_start = 0
-                    if 0 in active_nums and (n_vb - 1) in active_nums and len(active_nums) < n_vb:
-                        ring_start = n_vb - 1
-                        while ((ring_start - 1) % n_vb) in active_nums:
-                            ring_start = (ring_start - 1) % n_vb
-                    active_sorted = sorted(
-                        (b for b in blocks_live if b["state"] == "active"),
-                        key=lambda blk: (blk["ec"] or 0, (blk["vb"] - ring_start) % n_vb),
+                if link.interface in FPKE_NATIVE_INTERFACES:
+                    # Single 64 KiB FACI Blank-Check pass (~6.5 s): faster than multiple applet round-trips and
+                    # guarantees Dflash_before.bin + all 28 VBs carry exact hardware BCST.
+                    live_clean_df, live_mask = fpke_read_dflash_blank_checked(
+                        link,
+                        offset=0,
+                        length=FPKE_DFLASH_SIZE,
+                        cpu_dflash=dflash_before_raw,
+                        reporter=reporter,
                     )
-                    if not active_sorted:
+                    dflash_before = live_clean_df
+                    atomic_write(before_path, dflash_before)
+                    live_clean_mut = bytearray(live_clean_df)
+                    live_mask_mut = bytearray(live_mask)
+                    blocks_live, _ = eel_parse_pool(lay, live_clean_df, live_mask)
+                    if (use_smart_eel or use_smart_both) and not any(b["state"] == "active" for b in blocks_live):
                         raise RuntimeError("No active EEL virtual blocks found in live DataFlash pool")
-                    head_vb = active_sorted[-1]["vb"]
-                    scan_vbs = [head_vb, (head_vb + 1) % n_vb, (head_vb + 2) % n_vb]
-                    for v_idx in scan_vbs:
-                        vb_off = lay["base"] + v_idx * vb_sz
-                        bc_slice, bc_mask = fpke_read_dflash_blank_checked(
-                            link,
-                            offset=vb_off,
-                            length=vb_sz,
-                            cpu_dflash=dflash_before,
-                            reporter=reporter,
-                        )
-                        live_clean_mut[vb_off : vb_off + vb_sz] = bc_slice
-                        live_mask_mut[vb_off : vb_off + vb_sz] = bc_mask
-                        for bo in range(vb_off, vb_off + vb_sz, 64):
-                            scanned_eel_offsets.add(bo)
+                    scanned_eel_offsets: set[int] = (
+                        set(range(lay["base"], pool_end, 64)) if (use_smart_eel or use_smart_both) else set()
+                    )
+                    scanned_tail_offsets: set[int] = {
+                        o for t_off in tail_diff_128_offsets for o in (t_off, t_off + 64)
+                    }
+                else:
+                    live_clean_df, live_mask = normalize_fpke_dflash_for_faci(dflash_before_raw, eff_cflash)
+                    live_clean_mut = bytearray(live_clean_df)
+                    live_mask_mut = bytearray(live_mask)
+                    scanned_eel_offsets = set()
+                    scanned_tail_offsets = set()
 
-                if use_smart_tail or use_smart_both:
-                    for t_off in tail_diff_128_offsets:
-                        bc_slice, bc_mask = fpke_read_dflash_blank_checked(
-                            link,
-                            offset=t_off,
-                            length=128,
-                            cpu_dflash=dflash_before,
-                            reporter=reporter,
+                    if use_smart_eel or use_smart_both:
+                        blocks_live, _ = eel_parse_pool(lay, live_clean_df, live_mask)
+                        active_nums = {b["vb"] for b in blocks_live if b["state"] == "active"}
+                        ring_start = 0
+                        if 0 in active_nums and (n_vb - 1) in active_nums and len(active_nums) < n_vb:
+                            ring_start = n_vb - 1
+                            while ((ring_start - 1) % n_vb) in active_nums:
+                                ring_start = (ring_start - 1) % n_vb
+                        active_sorted = sorted(
+                            (b for b in blocks_live if b["state"] == "active"),
+                            key=lambda blk: (blk["ec"] or 0, (blk["vb"] - ring_start) % n_vb),
                         )
-                        live_clean_mut[t_off : t_off + 128] = bc_slice
-                        live_mask_mut[t_off : t_off + 128] = bc_mask
-                        scanned_tail_offsets.add(t_off)
-                        scanned_tail_offsets.add(t_off + 64)
+                        if not active_sorted:
+                            raise RuntimeError("No active EEL virtual blocks found in live DataFlash pool")
+                        head_vb = active_sorted[-1]["vb"]
+                        scan_vbs = [head_vb, (head_vb + 1) % n_vb, (head_vb + 2) % n_vb]
+                        for v_idx in scan_vbs:
+                            vb_off = lay["base"] + v_idx * vb_sz
+                            bc_slice, bc_mask = fpke_read_dflash_blank_checked(
+                                link,
+                                offset=vb_off,
+                                length=vb_sz,
+                                cpu_dflash=dflash_before_raw,
+                                reporter=reporter,
+                            )
+                            live_clean_mut[vb_off : vb_off + vb_sz] = bc_slice
+                            live_mask_mut[vb_off : vb_off + vb_sz] = bc_mask
+                            for bo in range(vb_off, vb_off + vb_sz, 64):
+                                scanned_eel_offsets.add(bo)
+                        blocks_live, _ = eel_parse_pool(lay, bytes(live_clean_mut), live_mask_mut)
+                        # If hardware Blank-Check revealed `(head_vb + 1)` is also active, scan the whole pool so we
+                        # never overwrite a live VB.
+                        if blocks_live[(head_vb + 1) % n_vb]["state"] == "active":
+                            full_bc_df, full_bc_mask = fpke_read_dflash_blank_checked(
+                                link,
+                                offset=lay["base"],
+                                length=n_vb * vb_sz,
+                                cpu_dflash=dflash_before_raw,
+                                reporter=reporter,
+                            )
+                            live_clean_mut[lay["base"] : pool_end] = full_bc_df
+                            live_mask_mut[lay["base"] : pool_end] = full_bc_mask
+                            scanned_eel_offsets = set(range(lay["base"], pool_end, 64))
+                            blocks_live, _ = eel_parse_pool(lay, bytes(live_clean_mut), live_mask_mut)
+
+                    if use_smart_tail or use_smart_both:
+                        for t_off in tail_diff_128_offsets:
+                            bc_slice, bc_mask = fpke_read_dflash_blank_checked(
+                                link,
+                                offset=t_off,
+                                length=128,
+                                cpu_dflash=dflash_before_raw,
+                                reporter=reporter,
+                            )
+                            live_clean_mut[t_off : t_off + 128] = bc_slice
+                            live_mask_mut[t_off : t_off + 128] = bc_mask
+                            scanned_tail_offsets.add(t_off)
+                            scanned_tail_offsets.add(t_off + 64)
+
+                    dflash_before = bytes(live_clean_mut)
+                    atomic_write(before_path, dflash_before)
 
                 live_clean_df = bytes(live_clean_mut)
                 live_mask = live_mask_mut
@@ -5603,15 +5844,15 @@ def can_fpke_write_dflash(
 
                 if use_smart_eel or use_smart_both:
                     synth_before_mask = eel_faci_word_mask(lay, live_clean_df)
-                    appended_df = eel_append_records(live_clean_df, eel_updates, cflash_bytes)
-                    eel_target_clean, eel_target_mask = normalize_fpke_dflash_for_faci(appended_df, cflash_bytes)
+                    appended_df = eel_append_records(live_clean_df, eel_updates, eff_cflash)
+                    eel_target_clean, eel_target_mask = normalize_fpke_dflash_for_faci(appended_df, eff_cflash)
                     blocks_after, _ = eel_parse_pool(lay, eel_target_clean, eel_target_mask)
                     newly_activated_vbs = {
                         v_idx
                         for v_idx in range(n_vb)
                         if blocks_live[v_idx]["state"] != "active" and blocks_after[v_idx]["state"] == "active"
                     }
-                    # Check if rollover touched any VB outside `scan_vbs` and blank-check it as well
+                    # Check if rollover touched any VB outside `scanned_eel_offsets` and blank-check it as well
                     for v_idx in range(n_vb):
                         vb_off = lay["base"] + v_idx * vb_sz
                         if vb_off in scanned_eel_offsets:
@@ -5625,7 +5866,7 @@ def can_fpke_write_dflash(
                                 link,
                                 offset=vb_off,
                                 length=vb_sz,
-                                cpu_dflash=dflash_before,
+                                cpu_dflash=dflash_before_raw,
                                 reporter=reporter,
                             )
                             live_clean_mut[vb_off : vb_off + vb_sz] = bc_slice
@@ -5636,6 +5877,8 @@ def can_fpke_write_dflash(
                                 scanned_eel_offsets.add(bo)
                     live_clean_df = bytes(live_clean_mut)
                     live_mask = live_mask_mut
+                    dflash_before = live_clean_df
+                    atomic_write(before_path, dflash_before)
                     # Apply all newly added, newly erased (invalid VB rollover), or modified EEL words while
                     # preserving exact hardware BCST on untouched words inside already-active VBs.
                     for bo in scanned_eel_offsets:
@@ -5687,9 +5930,9 @@ def can_fpke_write_dflash(
                 )
             else:
                 write_mode = "full_blank_checked_diff"
-                target_clean_df, target_mask = normalize_fpke_dflash_for_faci(cand_bytes, cflash_bytes)
+                target_clean_df, target_mask = normalize_fpke_dflash_for_faci(cand_bytes, eff_cflash)
                 # The CPU-read backup already tells how many blocks change: refuse before the 64 KB blank-check
-                est_clean_df, est_mask = normalize_fpke_dflash_for_faci(dflash_before, cflash_bytes)
+                est_clean_df, est_mask = normalize_fpke_dflash_for_faci(dflash_before_raw, eff_cflash)
                 _refuse_slow_adapter_write(link.interface, len(_build_faci_block_jobs(
                     est_clean_df, est_mask, target_clean_df, target_mask, vb_size=vb_sz, pool_end=pool_end
                 )))
@@ -5697,9 +5940,11 @@ def can_fpke_write_dflash(
                     link,
                     offset=0,
                     length=FPKE_DFLASH_SIZE,
-                    cpu_dflash=dflash_before,
+                    cpu_dflash=dflash_before_raw,
                     reporter=reporter,
                 )
+                dflash_before = live_clean_df
+                atomic_write(before_path, dflash_before)
                 block_jobs = _build_faci_block_jobs(
                     live_clean_df,
                     live_mask,
@@ -5715,17 +5960,11 @@ def can_fpke_write_dflash(
             reporter.step(
                 4,
                 total_steps,
-                tr(
-                    f"Запись в DataFlash ({len(block_jobs)} бл. по 64 Б)",
-                    f"Writing to DataFlash ({len(block_jobs)} × 64 B blocks)",
-                ),
+                tr("can.fpke.writing_dataflash_block_jobs_count_64_b", block_jobs_count=len(block_jobs)),
             )
             if block_jobs:
                 reporter.info(
-                    tr(
-                        "Идёт аппаратная запись DataFlash (RV40F FACI) — НЕ отключайте питание приборной панели!",
-                        "Hardware DataFlash write (RV40F FACI) in progress — DO NOT disconnect cluster power!",
-                    )
+                    tr("can.fpke.hardware_dataflash_write_rv40f_faci_progress_do")
                 )
                 with reporter.uninterruptible():
                     write_stats = fpke_write_dflash_blocks_in_session(link, block_jobs, reporter=reporter)
@@ -5738,24 +5977,21 @@ def can_fpke_write_dflash(
                     "ram_restored": True,
                 }
                 reporter.info(
-                    tr(
-                        "Все целевые данные уже записаны в DataFlash приборной панели (0 изменённых блоков).",
-                        "All target data is already present in cluster DataFlash (0 blocks changed).",
-                    )
+                    tr("can.fpke.all_target_data_already_present_cluster_dataflash")
                 )
 
             # Step 5: Hardware Blank-Check & Full 64 KB Readback Verification
             reporter.step(
                 5,
                 total_steps,
-                tr(
-                    "Контрольное чтение и побайтовая верификация DataFlash",
-                    "Readback & byte-for-byte DataFlash verification",
-                ),
+                tr("can.fpke.readback_byte_byte_dataflash_verification"),
             )
+            skipped_icus_set = {int(x) for x in (write_stats.get("skipped_icus_offsets") or ())}
             final_jobs_by_off: dict[int, dict[str, Any]] = {}
             for j in block_jobs:
-                final_jobs_by_off[int(j["blk_off"])] = j
+                bo_j = int(j["blk_off"])
+                if bo_j not in skipped_icus_set:
+                    final_jobs_by_off[bo_j] = j
             verified_pages: set[int] = {bo & ~0x7F for bo in final_jobs_by_off}
             for page_off in sorted(verified_pages):
                 rb_slice, rb_mask = fpke_read_dflash_blank_checked(
@@ -5776,8 +6012,10 @@ def can_fpke_write_dflash(
                     if got_64 != exp_64 or got_m16 != exp_m16:
                         raise RuntimeError(
                             tr(
-                                f"Ошибка верификации блока DataFlash 0x{bo:04X}: BCST=0x{got_m16:04X} (ожидался 0x{exp_m16:04X}).",
-                                f"DataFlash block verification failed at 0x{bo:04X}: BCST=0x{got_m16:04X} (expected 0x{exp_m16:04X}).",
+                                "can.fpke.dataflash_block_verification_failed_0x_bo_bcst",
+                                bo=f'{bo:04X}',
+                                got_m16=f'{got_m16:04X}',
+                                exp_m16=f'{exp_m16:04X}',
                             )
                         )
 
@@ -5791,22 +6029,19 @@ def can_fpke_write_dflash(
                 link,
                 dflash_readback,
                 readback_meta,
-                cflash_bytes=cflash_bytes,
+                cflash_bytes=eff_cflash,
                 reporter=reporter,
             )
             atomic_write(readback_path, dflash_readback)
             atomic_write(dflash_path, dflash_readback)
 
             # Verify every updated EEL record in the full 64 KB readback image
-            lay_rb = fpke_eel_layout(cflash_bytes, dflash_readback)
+            lay_rb = fpke_eel_layout(eff_cflash, dflash_readback)
             for ident, expected_rec in eel_updates.items():
                 got_rec, got_src = eel_read_record_any(lay_rb, dflash_readback, ident)
                 if got_src.get("generation") != "current" or got_rec != expected_rec:
                     raise RuntimeError(
-                        tr(
-                            f"Контрольная проверка записи EEL 0x{ident:02X} после чтения DataFlash не пройдена!",
-                            f"Post-write verification failed for EEL record 0x{ident:02X} in DataFlash readback!",
-                        )
+                        tr("can.fpke.post_write_verification_failed_eel_record_0x", ident=f'{ident:02X}')
                     )
 
             idst_relock = fpke_idauth(link, b"\x00" * 16)
@@ -5814,19 +6049,16 @@ def can_fpke_write_dflash(
 
             # Step 6: Immediate SWRESA hardware reset so R_EEL_Startup + NvM_ReadAll loads new records into RAM
             reset_info: dict[str, Any] | None = None
-            if reset_after and block_jobs:
+            if reset_after and int(write_stats.get("blocks_written", 0)) > 0:
                 reporter.step(
                     6,
                     total_steps,
-                    tr(
-                        "Аппаратный перезапуск панели приборов (SWRESA) и проверка данных в ОЗУ",
-                        "Hardware cluster reset (SWRESA) & live RAM verification",
-                    ),
+                    tr("can.fpke.hardware_cluster_reset_swresa_live_ram_verification"),
                 )
                 reset_info = fpke_trigger_swresa_reset(link, wake_seconds=eff_wake, reporter=reporter)
 
             prof = _resolve_link_profile(link)
-            readback_secrets = analyze_fpke_dflash(dflash_readback, cflash_bytes)
+            readback_secrets = analyze_fpke_dflash(dflash_readback, eff_cflash)
             elapsed_s = round(time.monotonic() - started, 3)
             report: dict[str, Any] = {
                 "ok": True,
@@ -5872,10 +6104,10 @@ def can_fpke_write_dflash(
             atomic_write(report_path, (json.dumps(report, indent=2, ensure_ascii=False) + "\n").encode("utf-8"))
             reporter.success(
                 tr(
-                    f"Запись DataFlash успешно завершена и проверена ({write_stats['blocks_written']} бл., "
-                    f"стёрто {write_stats['blocks_erased']}, {elapsed_s:.1f} с).",
-                    f"DataFlash write completed and verified ({write_stats['blocks_written']} blocks, "
-                    f"erased {write_stats['blocks_erased']}, {elapsed_s:.1f} s).",
+                    "can.fpke.dataflash_write_completed_verified_blocks_written",
+                    blocks_written=write_stats['blocks_written'],
+                    blocks_erased=write_stats['blocks_erased'],
+                    elapsed_s=f'{elapsed_s:.1f}',
                 )
             )
             return report

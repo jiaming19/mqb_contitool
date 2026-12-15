@@ -1,8 +1,8 @@
-# Adaptive Cruise Control Radar `13 ACC Radar` (Bosch `MRR1Plus` / `MRRevo14F`)
+# Adaptive Cruise Control Radar `13 ACC Radar` (Bosch `MRRevo14F` Gen1 / Gen2 & `MRR1Plus`)
 
 [![Читать по-русски](https://img.shields.io/badge/lang-Русский-blue)](mrr-acc-radar.md) • [Back to `docs/` index](README.md)
 
-This document details **Bosch MQB `13 ACC / J428`** radar support in **ContiTool** across **Gen 1 (`MRR1Plus`, NXP `MPC5674K`)**, **Gen 2 (`MRRevo14F`, NXP `MPC5675K`)**, and **VW372** units: memory maps, SRAM & MMU `TLB1` workspaces, `UDS`, `XCP`, and `0x77E` fast-transfer protocols, `C90FL` sector flashing via `DB_99ERASEROUTI`, Component Protection (`CP`), `SWaP / FSC` activation (including `DID 0x3C00` and `legacy_3c01` healing), pure-UDS `.frf` / `.odx` (`FBLv`) flashing, and code organization.
+This document details **Bosch MQB `13 ACC / J428`** radar support in **ContiTool** across **Gen 1 (`MRRevo14F Gen1`, NXP `MPC5674K`, `3Q0 907 572 A/B/C`)**, **Gen 2 (`MRRevo14F`, NXP `MPC5675K`)**, and **`MRR1Plus` (`VW372`, `5Q0 907 572 A..K`)** units: memory maps, SRAM & MMU `TLB1` workspaces, `UDS`, `XCP`, and `0x77E` fast-transfer protocols, `C90FL` sector flashing via `DB_99ERASEROUTI`, Component Protection (`CP`), `SWaP / FSC` activation (including `DID 0x3C00` and `legacy_3c01` healing), pure-UDS `.frf` / `.odx` (`FBLv`) flashing, and code organization.
 
 ---
 
@@ -12,10 +12,10 @@ This document details **Bosch MQB `13 ACC / J428`** radar support in **ContiTool
 
 | Gen | Family | MCU (PowerPC VLE) | ASAM/ODX (`F19E`) | SW Profile | Unit PN (`F187`) | `CFLASH` | App (`0x30000+`) | `SRAM` | `ram_safe_end` | Stack Canary |
 | :---: | :--- | :--- | :--- | :---: | :--- | :---: | :---: | :---: | :---: | :---: |
-| **Gen 1** | `MRR1Plus` | `MPC5674K` (`e200z7d`) | `EV_ACCBOSCHVW48X` | `0130` | `3Q0907572A` | `1.5 MiB` | `0x150000` | `384 KiB` | `0x4005E000` | `0x4005E000` |
-| **Gen 1** | `MRR1Plus` | `MPC5674K` | `EV_ACCBOSCHVW48X` | `0192` | `3Q0907572B` | `1.5 MiB` | `0x150000` | `384 KiB` | `0x4005E000` | `0x4005E000` |
-| **Gen 1** | `MRR1Plus` | `MPC5674K` | `EV_ACCBOSCHVW48X` | `0194` | `3Q0907572B` | `1.5 MiB` | `0x150000` | `384 KiB` | `0x4005E000` | `0x4005E000` |
-| **Gen 1** | `MRR1Plus` | `MPC5674K` | `EV_ACCBOSCHVW48X` | `0196` | `3Q0907572C` | `1.5 MiB` | `0x150000` | `384 KiB` | `0x4005E000` | `0x4005E000` |
+| **Gen 1** | `MRRevo14F Gen1` | `MPC5674K` (`e200z7d`) | `EV_ACCBOSCHVW48X` | `0130` | `3Q0907572A` | `1.5 MiB` | `0x150000` | `384 KiB` | `0x4005E000` | `0x4005E000` |
+| **Gen 1** | `MRRevo14F Gen1` | `MPC5674K` | `EV_ACCBOSCHVW48X` | `0192` | `3Q0907572B` | `1.5 MiB` | `0x150000` | `384 KiB` | `0x4005E000` | `0x4005E000` |
+| **Gen 1** | `MRRevo14F Gen1` | `MPC5674K` | `EV_ACCBOSCHVW48X` | `0194` | `3Q0907572B` | `1.5 MiB` | `0x150000` | `384 KiB` | `0x4005E000` | `0x4005E000` |
+| **Gen 1** | `MRRevo14F Gen1` | `MPC5674K` | `EV_ACCBOSCHVW48X` | `0196` | `3Q0907572C` | `1.5 MiB` | `0x150000` | `384 KiB` | `0x4005E000` | `0x4005E000` |
 | **Gen 2** | `MRRevo14F` | `MPC5675K` (`e200z7d`) | `EV_ACCBOSCHVW416` | `0682` | `3QF907561D` | `2.0 MiB` | `0x1D0000` | `512 KiB` | `0x4007E000` | `0x4007A000` |
 | **Gen 2** | `MRRevo14F` | `MPC5675K` | `EV_ACCBOSCHVW416` | `X720` | `5Q0907572M` | `2.0 MiB` | `0x1D0000` | `512 KiB` | `0x4007E000` | `0x4007A000` |
 | **Gen 2** | `MRRevo14F` | `MPC5675K` | `EV_ACCBOSCHVW416` | `0771` | `5Q0907572R` | `2.0 MiB` | `0x1D0000` | `512 KiB` | `0x4007E000` | `0x4007A000` |
@@ -23,7 +23,7 @@ This document details **Bosch MQB `13 ACC / J428`** radar support in **ContiTool
 
 ### Platform Guards
 
-- **`VW372` Family (`EV_ACCMRRBOSCHVW372` / `EV_ACCBOSCHVW372`, e.g., `5Q0907572D/K`):** classified as Bosch (`bosch_family=True`, `verified=False`). Supports UDS diagnostics, `XCP SHORT_UPLOAD` memory/DFLASH0 reads (via dedicated Login `20976`), and UDS `2E 00BE / 00BD` key writes; Code Flash patching and MRR1Plus/MRRevo14F FRF cross-flashing are blocked.
+- **`MRR1Plus` / `VW372` Family (`EV_ACCMRRBOSCHVW372` / `EV_ACCBOSCHVW372`, e.g., `5Q0907572A..K`):** classified as Bosch (`bosch_family=True`, `verified=False`, `family="MRR1Plus"`). Supports UDS diagnostics, `XCP SHORT_UPLOAD` memory/DFLASH0 reads (via dedicated Login `20976`), and UDS `2E 00BE / 00BD` key writes; Code Flash patching and MRRevo14F Gen1/Gen2 FRF cross-flashing are blocked.
 - **Non-Bosch Platforms (`2Q0`, `5WA`, `7N0`, `CONTI`, `ARS`):** `_require_bosch_mrr_platform()` and `_precheck_mrr_platform_before_bridge()` (checked over native UDS before starting the J533 RAM-bridge) permit UDS passport/status/DTC only and block XCP and flashing.
 - **Profile Override Guard (`_require_matching_mrr_sw_profile`):** refuses SRAM/Flash writes when a manual `sw_profile` mismatches live `F189` (unless `force=True`).
 
@@ -78,7 +78,7 @@ This document details **Bosch MQB `13 ACC / J428`** radar support in **ContiTool
 
 1. **Standard `XCP SHORT_UPLOAD (0xF4)` (`xcp_read_memory`):** reads `1..7` B per frame; works across all links including D-PDU and native J533 routing.
 2. **Fast `0x77E` burst driver (`xcp_read_fast_regions` + `mrr_build_fast_read_ram_driver`, ~25 KiB/s):**
-   - Enabled on Gen 1 (`TLB1[0x0B]`) and Gen 2 (`TLB1[0x04]`) over direct CAN or J533 bridge (disabled on D-PDU).
+   - Enabled on Gen 1 (`TLB1[0x0B]`) and Gen 2 (`TLB1[0x04]`) over direct CAN, J533 bridge, or D-PDU RawMode (`every_id_raw=True`, VAS 6154A / VNCI).
    - **Harvard L1 I-Cache Isolation:** the `e200z7d` core has a split L1 I-cache that does **not** snoop XCP `DOWNLOAD (0xF0)` writes to SRAM. Placing `fast_read_ram_driver` at a disjoint address (`0x40061800` Gen 2 / `0x40038800` Gen 1) separate from `fast_write_ram_driver` (`0x40060100` / `0x40039900`) guarantees stale fast-read instructions are never executed when fast-write is uploaded next.
    - Pre-hook SRAM bytes (`xcp_synch_slot`, `ctrl_addr`, `drv_addr`) are spliced back into SRAM dumps so captured images stay uncontaminated.
    - First-chunk failure (`chunks_ok == 0`) cleanly restores SRAM in `finally:`, sets `_fast_read_failed = True`, and automatically falls back to `SHORT_UPLOAD`.
@@ -100,8 +100,8 @@ This document details **Bosch MQB `13 ACC / J428`** radar support in **ContiTool
    - In-ECU sequence: full SRAM D-cache flush (`dcbf`) -> disable L1 caches -> remap `TLB1[0x12/0x13]` & `TLB1[0x00]` -> `flash_init`, `flash_unlock_all`, `flash_sector_map`, `ssd_flash_erase`, `ssd_blank_check` (passing `sector_driver_addr + 4` = `sbc_wd_poll` as the HIS watchdog callback) -> stream 64 B batches into `stage_buffer_addr` -> `ssd_flash_program` + `ssd_program_verify` -> `flash_lock_all` -> restore `BIU`, `FlexCAN`, `TLB1`, L1 caches, and `SWT`.
    - Verifies the 8-byte `user_stack_canary_addr` before and after flashing.
 3. **Post-flash verification:**
-   - Direct CAN / bridge: full `0x77E` fast-read + `BUILD_CHECKSUM` + exact SHA-256 comparison (`verify_mode="full_readback"`).
-   - D-PDU / fallback: full 1 KiB `XCP BUILD_CHECKSUM` pass + changed-byte & head/tail `SHORT_UPLOAD` spot-readback (`_mrr_changed_spot_spans`, `verify_mode="xcp_build_checksum"`).
+   - Direct CAN / bridge / D-PDU RawMode (`every_id_raw=True`): full `0x77E` fast-read + `BUILD_CHECKSUM` + exact SHA-256 comparison (`verify_mode="full_readback"`).
+   - Non-RawMode D-PDU / fallback: full 1 KiB `XCP BUILD_CHECKSUM` pass + changed-byte & head/tail `SHORT_UPLOAD` spot-readback (`_mrr_changed_spot_spans`, `verify_mode="xcp_build_checksum"`).
 
 ---
 

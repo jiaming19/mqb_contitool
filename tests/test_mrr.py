@@ -1,4 +1,4 @@
-"""Unit, simulated CAN/XCP bus, CLI, and headless Qt 6 GUI tests for 13 ACC Radar (Bosch MRR1Plus 3Q0 & MRRevo14F 5Q0/3QF)."""
+"""Unit, simulated CAN/XCP bus, CLI, and headless Qt 6 GUI tests for 13 ACC Radar (Bosch MRRevo14F Gen1 3Q0 & Gen2 5Q0/3QF)."""
 
 from __future__ import annotations
 
@@ -90,6 +90,7 @@ from contitool.core.mrr import (  # noqa: E402
     mrr_decode_swap_status_byte,
     mrr_describe_gen2_swap_groups,
     mrr_detect_profile,
+    mrr_get_profile,
     mrr_dev_compute_key,
     mrr_extract_cp_affected_sectors,
     mrr_extract_swap_affected_sectors,
@@ -624,11 +625,11 @@ class FakeMrrBus:
                     self._enqueue_isotp(MRR_UDS_RX_ID, b"\x7f\x22\x31")
                 return
             pn_map = {
-                "0130": (b"3Q0907572A ", b"3Q0907572A ", b"0130", b"H03", b"MRR1Plus"),
-                "0192": (b"3Q0907572B ", b"3Q0907572B ", b"0192", b"H04", b"MRR1Plus"),
-                "0194": (b"3Q0907572C ", b"3Q0907572B ", b"0194", b"H04", b"MRR1Plus"),
-                "0195": (b"3Q0907572B ", b"3Q0907572B ", b"0195", b"H04", b"MRR1Plus"),
-                "0196": (b"3Q0907572C ", b"3Q0907572B ", b"0196", b"H04", b"MRR1Plus"),
+                "0130": (b"3Q0907572A ", b"3Q0907572A ", b"0130", b"H03", b"ACC BOSCH MQBJ428"),
+                "0192": (b"3Q0907572B ", b"3Q0907572B ", b"0192", b"H04", b"ACC BOSCH MQBJ428"),
+                "0194": (b"3Q0907572C ", b"3Q0907572B ", b"0194", b"H04", b"ACC BOSCH MQBJ428"),
+                "0195": (b"3Q0907572B ", b"3Q0907572B ", b"0195", b"H04", b"ACC BOSCH MQBJ428"),
+                "0196": (b"3Q0907572C ", b"3Q0907572B ", b"0196", b"H04", b"ACC BOSCH MQBJ428"),
                 "0682": (b"3QF907561D ", b"3QF907561A ", b"0682", b"H10", b"MRRevo14F"),
                 "X720": (b"5Q0907572M ", b"5Q0907572G ", b"X720", b"H11", b"MRRevo14F"),
                 "0771": (b"5Q0907572R ", b"5Q0907572G ", b"0771", b"H12", b"MRRevo14F"),
@@ -1089,7 +1090,7 @@ def test_mrr_swap_patch_roundtrip_across_all_profiles(profile_code: str) -> None
 
 
 def test_mrr_embedded_drivers_and_dtc_descriptions() -> None:
-    assert len(MRR_FAST_READ_RAM_DRIVER) == 224
+    assert len(MRR_FAST_READ_RAM_DRIVER) == 248
     assert len(MRR_FAST_WRITE_RAM_DRIVER) == 1268
     assert len(MRR_FLASH_SECTOR_WRITE_DRIVER) == 2188
 
@@ -1953,13 +1954,27 @@ def test_mrr_detect_profile_exact_sw_and_5q0_gen1_classification() -> None:
     assert p_sub["verified"] is False
     assert p_sub["flash_write_supported"] is False
 
-    # Unverified 5Q0 MRR1Plus Gen 1 must be classified as MPC5674K (1.5 MiB), not MPC5675K (2.0 MiB)
+    # Unverified 5Q0 MRR1Plus (VW372 Golf radar) shares the MPC5674K (1.5 MiB) layout, not MPC5675K (2.0 MiB)
     p_5q0_g1 = mrr_detect_profile(
         {"part_number": "5Q0907572F", "sw_version": "0400", "system_name": "ACC BOSCH MRR1Plus"}
     )
     assert p_5q0_g1["verified"] is False
     assert p_5q0_g1["mcu"] == "MPC5674K"
     assert p_5q0_g1["cflash_size"] == 0x00180000
+    assert p_5q0_g1["family"] == "MRR1Plus"
+    assert p_5q0_g1["odx_name"] == "EV_ACCMRRBoschVW372"
+
+
+def test_mrr_family_names_gen1_gen2_and_mrr1plus() -> None:
+    # 3Q0 907 572 A/B/C (2015-2019 Passat / Superb) is MRRevo14F Gen1, not the VW372 MRR1Plus Golf radar
+    for sw in ("0130", "0192", "0194", "0196"):
+        assert mrr_get_profile(sw)["family"] == "MRRevo14F Gen1"
+    for sw in ("0682", "X720", "0771", "0780"):
+        assert mrr_get_profile(sw)["family"] == "MRRevo14F"
+    gen1_unknown = mrr_detect_profile({"part_number": "3Q0907572C", "sw_version": "0199"})
+    assert (gen1_unknown["family"], gen1_unknown["mcu"]) == ("MRRevo14F Gen1", "MPC5674K")
+    vw372 = mrr_detect_profile({"part_number": "5Q0907572K", "sw_version": "0402", "asam_odx": "EV_ACCMRRBoschVW372"})
+    assert (vw372["family"], vw372["mcu"], vw372["verified"]) == ("MRR1Plus", "MPC5674K", False)
 
 
 def test_mrr_reset_reports_false_on_uds_nrc() -> None:
@@ -2522,7 +2537,7 @@ def _make_synth_mrr_frf_image(
         sw_version=sw_version,
         generation=gen,
         mcu="MPC5674K" if gen == 1 else "MPC5675K",
-        family="MRR1Plus" if gen == 1 else "MRRevo14F",
+        family="MRRevo14F Gen1" if gen == 1 else "MRRevo14F",
         fds_project_id="1317",
         layers=("BV_AdaptCruisContrUDS", "EV_ACCBOSCHVW48X_001"),
         sa2=MRR_FBLV_SA2_BYTECODE,
@@ -3228,6 +3243,149 @@ def test_mrr_xcp_sram_exec_minimizes_hook_window_and_disables_fast_read_on_dpdu(
             assert regs_g2[0][1] == bytes(bus_g2.dflash[:64])
             assert link_g2.last_read_used_fast is True
         assert bus_g2._read_mem(0x40000048, 4) == orig_48
+
+
+def test_mrr_gen1_naming_vs_vw372_mrr1plus_and_mqbj428_support() -> None:
+    """PR #318: 3Q0907572A/B/C are MRRevo14F Gen1 while VW372 (5Q0907572A..K) keeps MRR1Plus."""
+    from contitool.core.mrr import mrr_detect_profile, mrr_support_info
+
+    for sw in ("0130", "0192", "0194", "0196"):
+        assert MRR_PROFILES[sw]["family"] == "MRRevo14F Gen1"
+        assert mrr_detect_profile(sw_version=sw)["family"] == "MRRevo14F Gen1"
+
+    vw372 = mrr_detect_profile({"part_number": "5Q0907572D", "asam_odx": "EV_ACCMRRBoschVW372", "sw_version": "0400"})
+    assert vw372["family"] == "MRR1Plus"
+    assert vw372["verified"] is False
+
+    sup_mqbj428 = mrr_support_info({"system_name": "ACC BOSCH MQBJ428", "sw_version": "0199"})
+    assert sup_mqbj428["bosch_family"] is True
+    assert sup_mqbj428["verified"] is False
+
+
+def test_mrr_swap_rsa_check_patch_all_profiles_and_zero_signature_fsc(tmp_path: Path) -> None:
+    """FES Cry_RsaSignatureVerifyMainFunction disable/restore patch across all 8 profiles + zero-signature FSC."""
+    from contitool.cli.main import main as cli_main
+    from contitool.core.mrr import (
+        MRR_ZERO_SWAP_SIGNATURE,
+        mrr_build_zero_signed_swap_fsc,
+        mrr_extract_swap_rsa_check_affected_sectors,
+        mrr_inspect_swap_rsa_check,
+        mrr_patch_swap_rsa_check,
+        mrr_verify_swap_fsc,
+    )
+
+    for sw in ("0130", "0192", "0194", "0196", "0682", "X720", "0771", "0780"):
+        prof = MRR_PROFILES[sw]
+        addr, stock_hex, patched_hex = prof["swap_rsa_verify_patch"]
+        cflash_size = 0x180000 if prof["mcu"] == "MPC5674K" else 0x200000
+        cflash = bytearray(b"\xff" * cflash_size)
+        off = int(addr)
+        stock_b = bytes.fromhex(stock_hex)
+        patch_b = bytes.fromhex(patched_hex)
+        cflash[off : off + len(stock_b)] = stock_b
+
+        st0 = mrr_inspect_swap_rsa_check(bytes(cflash), profile=sw)
+        assert st0["verified"] is True
+        assert st0["state"] == "stock"
+
+        patched_img, rep_off = mrr_patch_swap_rsa_check(bytes(cflash), restore_stock=False, profile=sw)
+        assert rep_off["changed"] is True
+        assert rep_off["state"] == "rsa_disabled"
+        assert patched_img[off : off + len(patch_b)] == patch_b
+        assert mrr_inspect_swap_rsa_check(patched_img, profile=sw)["state"] == "rsa_disabled"
+
+        secs = mrr_extract_swap_rsa_check_affected_sectors(patched_img, profile=sw)
+        assert len(secs) == 1
+        sec_base, sec_data = secs[0]
+        assert sec_base in (0x00140000, 0x00180000, 0x001C0000)
+        assert len(sec_data) == 0x40000
+
+        restored_img, rep_on = mrr_patch_swap_rsa_check(patched_img, restore_stock=True, profile=sw)
+        assert rep_on["changed"] is True
+        assert rep_on["state"] == "stock"
+        assert restored_img == bytes(cflash)
+
+    # Zero-signature 11 02 (171 B) and 11 07 (35 + 4*N + 128 B) FSC containers
+    stock_mod_0682 = bytes.fromhex(MRR_PROFILES["0682"]["swap_rsa_stock_modulus_hex"])
+    raw_02 = mrr_build_zero_signed_swap_fsc(
+        [0x10009008],
+        bytes.fromhex("1122334455"),
+        "WVWZZZAUZGW012345",
+        timestamp_unix=1700000000,
+    )
+    assert len(raw_02) == 171
+    assert raw_02[:2] == b"\x11\x02"
+    assert raw_02[-128:] == MRR_ZERO_SWAP_SIGNATURE
+    ver_02_strict = mrr_verify_swap_fsc(raw_02, stock_mod_0682)
+    assert ver_02_strict["zero_signature"] is True
+    assert ver_02_strict["signature_valid"] is False
+    ver_02_patched = mrr_verify_swap_fsc(raw_02, allow_zero_signature=True)
+    assert ver_02_patched["zero_signature"] is True
+    assert ver_02_patched["signature_valid"] is True
+
+    raw_07 = mrr_build_zero_signed_swap_fsc(
+        [0x10009008, 0x10009204],
+        bytes.fromhex("1122334455"),
+        "",
+        timestamp_unix=1700000000,
+    )
+    assert len(raw_07) == 35 + 8 + 128
+    assert raw_07[:2] == b"\x11\x07"
+    assert raw_07[-128:] == MRR_ZERO_SWAP_SIGNATURE
+    assert mrr_verify_swap_fsc(raw_07, allow_zero_signature=True)["signature_valid"] is True
+
+    # CLI offline patch & zero-signature sign-fsc round-trip
+    cf_path = tmp_path / "cflash_0682.bin"
+    cf_out = tmp_path / "cflash_0682_swap_rsa_off.bin"
+    cf_restored = tmp_path / "cflash_0682_swap_rsa_stock.bin"
+    fsc_out = tmp_path / "fsc_zero.fsc"
+    cflash_0682 = bytearray(b"\xff" * 0x200000)
+    addr_682, stock_682, _ = MRR_PROFILES["0682"]["swap_rsa_verify_patch"]
+    stock_682_b = bytes.fromhex(stock_682)
+    cflash_0682[addr_682 : addr_682 + len(stock_682_b)] = stock_682_b
+    cf_path.write_bytes(cflash_0682)
+
+    assert cli_main(["mrr", "patch-swap-rsa", "--cflash", str(cf_path), "--profile", "0682", "-o", str(cf_out)]) == 0
+    assert mrr_inspect_swap_rsa_check(cf_out.read_bytes(), profile="0682")["state"] == "rsa_disabled"
+    assert (
+        cli_main(
+            [
+                "mrr",
+                "patch-swap-rsa",
+                "--cflash",
+                str(cf_out),
+                "--profile",
+                "0682",
+                "--restore-stock",
+                "-o",
+                str(cf_restored),
+            ]
+        )
+        == 0
+    )
+    assert mrr_inspect_swap_rsa_check(cf_restored.read_bytes(), profile="0682")["state"] == "stock"
+    assert (
+        cli_main(
+            [
+                "mrr",
+                "sign-fsc",
+                "--zero-signature",
+                "--fec",
+                "10009008",
+                "--vcrn",
+                "1122334455",
+                "--vin",
+                "WVWZZZAUZGW012345",
+                "-o",
+                str(fsc_out),
+            ]
+        )
+        == 0
+    )
+    assert len(fsc_out.read_bytes()) == 171
+    assert fsc_out.read_bytes()[-128:] == MRR_ZERO_SWAP_SIGNATURE
+
+
 
 
 

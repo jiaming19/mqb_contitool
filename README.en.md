@@ -4,13 +4,13 @@
 
 **Six VAG MQB ECUs straight over CAN. No opening. No desoldering. Zero paid tokens.**
 
-`19 J533 Gateway` · `17 FPK_E / AID` · `17 Kombi VDD` · `09 BCM` · `13 ACC MRR` · `2B ELV`
+`19 J533 Gateway` · `17 FPK_E / AID` · `17 Kombi VDD` · `09 BCM` · `13 ACC MRR / ARS4B` · `2B ELV`
 
 <br>
 
 [![Русский](https://img.shields.io/badge/%D0%A0%D1%83%D1%81%D1%81%D0%BA%D0%B8%D0%B9-README-2563EB?style=for-the-badge)](README.md)
 [![Stable v2.2.1a](https://img.shields.io/badge/Stable-v2.2.1a-16A34A?style=for-the-badge)](https://github.com/perkthefox/mqb_contitool/releases/latest)
-[![Next v2.3.0-rc21](https://img.shields.io/badge/Next%20RC-v2.3.0--rc21-D97706?style=for-the-badge)](https://github.com/perkthefox/mqb_contitool/releases/tag/v2.3.0-rc21)
+[![Next v2.3.0-rc31](https://img.shields.io/badge/Next%20RC-v2.3.0--rc31-D97706?style=for-the-badge)](https://github.com/perkthefox/mqb_contitool/releases/tag/v2.3.0-rc31)
 [![Platforms](https://img.shields.io/badge/GUI%20%2B%20CLI-Windows%20%7C%20macOS%20%7C%20Linux-0F172A?style=for-the-badge)](#quick-start)
 [![License](https://img.shields.io/badge/License-PolyForm%20NC-0284C7?style=for-the-badge)](#license)
 
@@ -25,15 +25,15 @@
 
 <br>
 
-| Stable Release · **`v2.2.1a`** *(main)* | Release Candidate · **`v2.3.0-rc21`** *(2.3 preview)* |
+| Stable Release · **`v2.2.1a`** *(main)* | Release Candidate · **`v2.3.0-rc31`** *(2.3 preview)* |
 | :--- | :--- |
-| Battle-tested release for everyday **`19 J533`** (`3Q0 907 530`) gateway work. | Massive 2.3 expansion covering **all six MQB ECUs**: `17 FPK_E / AID`, `17 Kombi VDD`, `09 BCM`, `13 ACC MRR`, `2B ELV`, CAN bus scanner, and the transparent `J533` RAM-Bridge. |
+| Battle-tested release for everyday **`19 J533`** (`3Q0 907 530`) gateway work. | Massive 2.3 expansion covering **all six MQB ECU addresses**: `17 FPK_E / AID`, `17 Kombi VDD`, `09 BCM`, `13 ACC MRR` & `13 ACC ARS4B (2Q0)`, `2B ELV (V850 / SPC560D)`, CAN bus scanner, and the transparent `J533` RAM-Bridge. |
 | **Pick this one** for rock-solid daily `J533` servicing. Switch to the `candidate` update channel in **Settings** anytime. | **Unstable channel:** features may fail, misbehave, or be outright broken. Bench use with full backups only — please report bugs in [Issues](https://github.com/perkthefox/mqb_contitool/issues). |
-| 👉 **[Download stable v2.2.1a](https://github.com/perkthefox/mqb_contitool/releases/latest)** | 👉 **[Try v2.3.0-rc21](https://github.com/perkthefox/mqb_contitool/releases/tag/v2.3.0-rc21)** |
+| 👉 **[Download stable v2.2.1a](https://github.com/perkthefox/mqb_contitool/releases/latest)** | 👉 **[Try v2.3.0-rc31](https://github.com/perkthefox/mqb_contitool/releases/tag/v2.3.0-rc31)** |
 
-<p align="center">
-  <img src="assets/screenshots/en_features.png" alt="ContiTool: an open ECU, SWaP feature activation with the gateway's own answer" width="100%">
-</p>
+**New in `v2.3.0-rc28`.** Select an ECU in the list or on the vehicle diagram. To work offline, drop a folder or files into the window. These screenshots use test data.
+
+![ECU selection on the vehicle diagram and the drop area for local files](assets/screenshots/en_reskin_start.png)
 
 ---
 
@@ -65,9 +65,9 @@ Servicing VAG MQB control units normally means juggling expensive dongles, bench
 | **`19`** | **J533 Gateway**<br>`3Q0 907 530`, `8S0 907 468` | Renesas `RH850/F1L` | All Continental `3Q0`/`8S0` (`HW 517–527+`) | `CANable` / `SLCAN` / `candleLight` / `CAN Hacker`<br>`VAS 6154 / VNCI` · `J2534` | **`2.2.x` + `2.3`** |
 | **`17`** | **FPK_E / AID**<br>`83A`, `6F0`, `5E0`, `5NA`, `3G0` | Renesas `RH850/D1M2A` | `SW 83A (6181)`, `0510`, `0640`, `1651`, `1701`, `1703`, `1711`, `4193`, `4320`, `5320`, `5400` | **Direct (`T18`):** `CANable` / `SLCAN` / `candleLight` / `CAN Hacker`¹<br>**Via `J533` bridge:** also `VAS 6154 / VNCI` | **`2.3 RC`** |
 | **`17`** | **Kombi VDD**<br>`EV_DashBoardVDDMQBAB` | Renesas `V850E2/Dx4` | `5NA 920 740 B (0310)`<br>`8V0 920 860 E (2220)` | `CANable` / `SLCAN` / `candleLight` / `CAN Hacker`<br>`VAS 6154 / VNCI` · `J2534` *(direct & via gateway)* | **`2.3 RC`** |
-| **`09`** | **BCM MQBAB**<br>Continental `5Q0 937 084 / 085 ...` | Renesas `RH850` / `MPC5607B` | `SW 0112`, `0137`, `0173`, `0175`, `0212`, `0273`, `0511` (`S`/`AC`/`BL`/`BQ`/`DD`/`EA`, etc.) | `CANable` / `SLCAN` / `candleLight` / `CAN Hacker`<br>`VAS 6154 / VNCI` *(full RawMode, direct & bridged)*² | **`2.3 RC`** |
-| **`13`** | **ACC Radar MRRevo14F**<br>`3QF` / `5Q0` | NXP `MPC5674K` / `MPC5675K` | Gen1 / Gen2 (`0130`, `0192`, `0196`, `0272`, `0780`, etc.) | `CANable` / `SLCAN` / `candleLight` / `CAN Hacker`<br>`VAS 6154 / VNCI` *(full RawMode, direct & bridged)*² | **`2.3 RC`** |
-| **`2B`** | **ELV / J764**<br>`5Q0` / `3Q0` | Renesas `RH850/F1L` | Bench-verified: UDS + `32 KB DataFlash` (`0x1BFD8A0B/0A`) | UDS: any; `32 KB DataFlash`: `CANable` / `SLCAN` / `candleLight` / `CAN Hacker` or `VAS 6154 / VNCI` *(RawMode)*² | **`2.3 RC`** |
+| **`09`** | **BCM MQBAB**<br>Continental `5Q0 937 084 / 085 ...` | Renesas `RH850` / `MPC5607B` | `SW 0112`, `0137`, `0173`, `0175`, `0212`, `0273`, `0312`, `0511` (`S`/`AC`/`BL`/`BQ`/`DD`/`DG`/`DH`/`EA`, etc.) | `CANable` / `SLCAN` / `candleLight` / `CAN Hacker`<br>`VAS 6154 / VNCI` *(full RawMode, direct & bridged)*² | **`2.3 RC`** |
+| **`13`** | **ACC Radar MRR / ARS4B**<br>Bosch `3Q0`/`5Q0`/`3QF` · Conti `2Q0 907 572` | NXP `MPC5674K` / `MPC5675K` · `S32R274` | MRR Gen1/Gen2 (`0130..0780`) · ARS4B (`0155..0401`, `P380`, `X371..X390`) | `CANable` / `SLCAN` / `candleLight` / `CAN Hacker`<br>`VAS 6154 / VNCI` *(full RawMode, direct & bridged)*² | **`2.3 RC`** |
+| **`2B`** | **ELV / J764**<br>`5Q0` / `3Q0` / `2Q0` | Renesas `RH850/F1L` (`V850`) · ST `SPC560D` | UDS + `32 KB` (`V850`) / `64 KB` (`SPC560D`) `DataFlash` (`0x1BFD8A0B/0A`) | UDS: any; `DataFlash`: `CANable` / `SLCAN` / `candleLight` / `CAN Hacker` or `VAS 6154 / VNCI` *(RawMode)*² | **`2.3 RC`** |
 
 > ¹ **Why direct `17 FPK_E` needs a fast native adapter (`CANable` / `candleLight` / `CAN Hacker`):** keyless level 8 requires ~1,000 frames paced at **`0.35 ms/frame`** (~0.36 s). A `VAS 6154 / VNCI` takes 3–7 ms per TCP frame and physically misses the timing window. **Through a `19 J533` gateway**, `VNCI` works because the gateway itself blasts the stream from RAM at full 500 kbit/s (`BURST-GO`).
 >
@@ -94,21 +94,35 @@ Servicing VAG MQB control units normally means juggling expensive dongles, bench
 - Dedicated workbench & CLI for `EV_DashBoardVDDMQBAB` (`SW 0310` and `SW 2220`, including the 75-byte `EEL 0x0068` layout).
 - `FD11 SL 7` via known key or `10 4F + SA1` with **built-in `7F 27 37` lockout timer reset (`+0x62EF`)**, pure 11-bit UDS EEL read/write (direct or behind any gateway), additive mode-5 LF coil key learning, and A→B transfer.
 
-### `09 BCM`, `13 ACC MRR`, `2B ELV` & `J533` RAM-Bridge (`2.3 RC`)
-- **`09 BCM` (Continental MQBAB):** `SW 0173 / 0175 / 0212 / 0253`, pre-bridge UDS profile verification, `GFA`/`IKA`/`K_ffb` readout with fail-closed `FFB` backup & restore, manual and automatic cluster-to-BCM remote (`FFB`) adaptation from `FPK_E` / `Kombi VDD`.
-- **`13 ACC MRR` (Bosch MRRevo14F):** XCP / fast SRAM `DFlash` (FEE) and `CFlash` read/write with sector checksums, `GFA`/`IKA` keys, CP counter reset, **CP deactivation**, **Gen1/Gen2 `SWaP` activation** with stock restore, and `FRF`/`ODX` flashing.
-- **`2B ELV` (J764):** passport/status/DTCs, 32 KB `DataFlash` readout, offline `EeeLib` editor, `2E 02E2` or cluster-dump adaptation, virginization, `IDAC` reset, and `31 01 02 03` + WFS5 bootloader check.
+### `09 BCM`, `13 ACC MRR / ARS4B`, `2B ELV` & `J533` RAM-Bridge (`2.3 RC`)
+- **`09 BCM` (Continental MQBAB):** `SW 0112 / 0137 / 0173 / 0175 / 0212 / 0273 / 0312 / 0511`, pre-bridge UDS profile verification, `GFA`/`IKA`/`K_ffb` readout with fail-closed `FFB` backup & restore, manual and automatic cluster-to-BCM remote (`FFB`) adaptation from `FPK_E` / `Kombi VDD`.
+- **`13 ACC MRR` (Bosch) & `13 ACC ARS4B` (Continental `2Q0 907 572`):** XCP / UDS `DFlash` (FEE) and `CFlash` read/write, `GFA`/`IKA` keys (including `VFBL NvM FEE` decryption on `ARS4B`), **CP deactivation**, **4-group `SWaP / FeC` activation**, and `FRF`/`ODX` flashing (including paired `DB_51 + DB_50`).
+- **`2B ELV` (J764 `V850` & `SPC560D`):** passport/status/DTCs, safe `32 KB` (`V850`) and `64 KB` (`SPC560D`) `DataFlash` readout, `EeeLib` / `C90FL_EEE` inspector, `2E 02E2` or cluster-dump adaptation, virginization, `IDAC` reset, and `31 01 02 03` + WFS5 bootloader check.
 - **Bus Scanner, CAN Terminal & Private Problem Reports:** unified bus topology, header ECU switcher, 11/29-bit raw CAN + ISO-TP UDS terminal, transparent `J533CanBridge` (`GAFL` filter + `BURST-GO`), and automatic key/`VIN`/`FAZIT` redaction in Problem Reports when dumps are unchecked.
 
 ---
 
 ## Screenshots
 
+| Scan results | 2Q0 radar |
+|:---:|:---:|
+| ![Unverified memory access warning for an instrument cluster](assets/screenshots/en_reskin_bus.png) | ![Overview of radar functions in a local file](assets/screenshots/en_reskin_radar.png) |
+| Select an ECU in the tree to see its identity and compatibility status. | **Overview** shows the current state. Choose new values in **Settings**. |
+
+<details>
+<summary>Screenshots of the previous interface</summary>
+
+<p align="center">
+  <img src="assets/screenshots/en_features.png" alt="ContiTool: an open ECU, SWaP feature activation with the gateway's own answer" width="100%">
+</p>
+
 | | |
 |:---:|:---:|
 | <img src="assets/screenshots/en_zdc.png" alt="Parameterization" width="100%"><br>**Parameterization** — driving profiles, MKE, start-stop, alternator | <img src="assets/screenshots/en_fpa.png" alt="FPA profile editor" width="100%"><br>**Driving profiles & buttons** — the FPA editor |
 | <img src="assets/screenshots/en_dtc.png" alt="DTC memory" width="100%"><br>**DTC memory** — ODIS codes with plain descriptions | <img src="assets/screenshots/en_terminal.png" alt="CAN terminal" width="100%"><br>**CAN terminal** — UDS over ISO-TP with decoded replies |
 | <img src="assets/screenshots/en_connection.png" alt="ECU connection" width="100%"><br>**Connection** — found adapters and the T20 wiring diagram | <img src="assets/screenshots/en_restore.png" alt="Write a backup back" width="100%"><br>**Write a backup back** — only into the same ECU (FAZIT / VCRN) |
+
+</details>
 
 ---
 
@@ -118,11 +132,11 @@ Servicing VAG MQB control units normally means juggling expensive dongles, bench
 
 Grab a build from **[GitHub Releases](https://github.com/perkthefox/mqb_contitool/releases)**. Windows builds bundle verified D-PDU driver `27.2` (`dpdu/VW_PDUAPI_27.2`).
 
-| OS | Stable **`v2.2.1a`** *(main)* | Release Candidate **`v2.3.0-rc21`** *(unstable)* |
+| OS | Stable **`v2.2.1a`** *(main)* | Release Candidate **`v2.3.0-rc31`** *(unstable)* |
 | :--- | :--- | :--- |
-| **Windows x64** | `ContiTool-v2.2.1a-windows-amd64.zip` → `ContiTool.exe` | `ContiTool-v2.3.0-rc21-windows-amd64.zip` → `ContiTool.exe` |
-| **macOS Apple Silicon** | `ContiTool-v2.2.1a-macos-arm64.dmg` → `ContiTool.app` | `ContiTool-v2.3.0-rc21-macos-arm64.dmg` → `ContiTool.app` |
-| **Linux x86_64** | `ContiTool-v2.2.1a-linux-x86_64.tar.gz` → `ContiTool/ContiTool` | `ContiTool-v2.3.0-rc21-linux-x86_64.tar.gz` → `ContiTool/ContiTool` |
+| **Windows x64** | `ContiTool-v2.2.1a-windows-amd64.zip` → `ContiTool.exe` | `ContiTool-v2.3.0-rc31-windows-amd64.zip` → `ContiTool.exe` |
+| **macOS Apple Silicon** | `ContiTool-v2.2.1a-macos-arm64.dmg` → `ContiTool.app` | `ContiTool-v2.3.0-rc31-macos-arm64.dmg` → `ContiTool.app` |
+| **Linux x86_64** | `ContiTool-v2.2.1a-linux-x86_64.tar.gz` → `ContiTool/ContiTool` | `ContiTool-v2.3.0-rc31-linux-x86_64.tar.gz` → `ContiTool/ContiTool` |
 
 ### Run from Source (`Python 3.12+`)
 
@@ -134,9 +148,15 @@ pip install -r requirements.txt
 python3 conti_cp_tool.py         # no args -> Desktop GUI; subcommand -> CLI
 ```
 
-Build standalone packages locally: `pip install -r requirements-dev.txt && python3 scripts/build_release.py` (output in `dist/release/`).
+Run `pip install -r requirements-dev.txt`, then `python3 scripts/build_release.py` to build standalone packages in `dist/release/`. Repeat builds reuse the PyInstaller cache. Add `--clean` for a clean build.
 
 ---
+
+## Languages and translations
+
+RC31 includes Russian, English, Turkish and Simplified Chinese. Select a language in the top right. Use **View → Languages and translations…** to install a JSON file and refresh the translation while the app is running.
+
+[Add a language, validate your translation and update it for a new release](TRANSLATING.en.md) · [Download the RC31 translation kit](https://github.com/perkthefox/mqb_contitool/releases/download/v2.3.0-rc31/ContiTool-v2.3.0-rc31-translations.zip)
 
 ## Bench Wiring Reference
 
@@ -175,6 +195,16 @@ flowchart LR
 | **Pin 2** | `CAN-L` | `Komfort CAN Low` (`500 kbit/s`) — **`120 Ω` terminator to Pin 1** |
 | **Pin 3** | `KL30 (+12V)` | Permanent `+12 V` bench power (wakes via CAN `0x1B000010`) |
 | **Pin 4** | `KL31 (GND)` | Common ground (PSU minus & adapter `GND`) |
+
+### `13 ACC Bosch MRR (J428: 3Q0 / 5Q0 / 3QF)` Radar — `T8` (`4F0 972 708`) Connector
+
+| `T8` Pin | Signal | Description |
+| :---: | :--- | :--- |
+| **Pin 8** | `KL15 (+12V)` | Ignition `+12 V` bench power (`12.5–13.8 V`) |
+| **Pin 1** | `KL31 (GND)` | Common ground (PSU minus & adapter `GND`) |
+| **Pin 2** | `Ext CAN-H` | `Extended CAN High` (`500 kbit/s`, to J533 `T20 Pin 17` or direct to CAN adapter) |
+| **Pin 3** | `Ext CAN-L` | `Extended CAN Low` (`500 kbit/s`, to J533 `T20 Pin 7`) — **`120 Ω` terminator to Pin 2** |
+| **Pin 5 / 6** | `Sub-CAN H / L` | Private link to `A5 (R242)` front camera — **leave unconnected on bench** |
 
 > [!IMPORTANT]
 > Always ensure a **`120 Ω`** termination resistor sits across `CAN-H` / `CAN-L` on direct bench connections (`VAS 6154 / VNCI` and `J2534` usually terminate internally; enable the `120 Ω` jumper or add a resistor on `CANable / SLCAN`). **`CAN Hacker 3.x`** can switch its own built-in `120 Ω` terminator: in the GUI via the “enable the built-in terminator” checkbox, in the CLI via `contitool canhacker terminator --port COMx --on` (keep it OFF on a vehicle bus).
@@ -238,8 +268,8 @@ python3 conti_cp_tool.py -l en elv status --port COM4
 
 ## FAQ
 
-**Should I install `v2.2.1a` or `v2.3.0-rc21`?**
-For stable daily **`19 J533`** gateway work, install **[`v2.2.1a`](https://github.com/perkthefox/mqb_contitool/releases/latest)** (you can pick the `stable` or `candidate` auto-update channel in **Settings**). If you want `FPK_E`, `Kombi VDD`, `BCM`, `MRR`, `ELV`, or the `J533` RAM-bridge, grab Release Candidate **[`v2.3.0-rc21`](https://github.com/perkthefox/mqb_contitool/releases/tag/v2.3.0-rc21)** — just remember it is an early preview and full backups are mandatory.
+**Should I install `v2.2.1a` or `v2.3.0-rc31`?**
+For stable daily **`19 J533`** gateway work, install **[`v2.2.1a`](https://github.com/perkthefox/mqb_contitool/releases/latest)** (you can pick the `stable` or `candidate` auto-update channel in **Settings**). If you want `FPK_E`, `Kombi VDD`, `BCM`, `MRR` / `ARS4B`, `ELV`, or the `J533` RAM-bridge, grab Release Candidate **[`v2.3.0-rc31`](https://github.com/perkthefox/mqb_contitool/releases/tag/v2.3.0-rc31)** — just remember it is an early preview and full backups are mandatory.
 
 **Can I flash a ContiTool `FPK_E / AID` `Dflash.bin` directly with VVDI / Multiprog / UPA?**
 Yes, starting in `2.3.0-rc1`. ContiTool runs hardware RV40F FACI Blank-Check (`0x71`) across all 64 KB and scrubs erased cells to deterministic `0xFF` (`fpke_report.json` → `dflash.blank_checked: true`). If Blank-Check had to be skipped on an unverified SW revision (`blank_checked: false`), ContiTool warns you explicitly — never write an unchecked raw dump via an external programmer (writing back via ContiTool over CAN remains safe).
@@ -271,15 +301,21 @@ Byte-accurate `J533` specifications live in **[`docs/`](docs/README.md)**:
 ├── conti_cp_tool.py              # Entry point (no args -> Qt 6 GUI, subcommand -> CLI)
 ├── CHANGELOG.md                  # Full release history (RU / EN)
 ├── docs/                         # Concrete hardware, memory & protocol docs (RU / EN)
+├── TRANSLATING.en.md             # How to add and validate a translation
 ├── scripts/build_release.py      # Cross-platform PyInstaller builder (.exe / .app / .dmg / .tar.gz)
+├── scripts/translations.py       # Generate and check translation files
 ├── src/
 │   ├── contitool/
 │   │   ├── core/                 # Analyzers, crypto & patchers (J533, FPK_E, Kombi, BCM, MRR, ELV, ZDC, FRF)
 │   │   ├── can/                  # ISO-TP / D-PDU / J2534, J533 RAM-Bridge, RH850/VLE applets & workflows
 │   │   ├── cli/                  # Terminal tables, progress bar & CLI subcommands
+│   │   ├── locales/              # Bundled JSON translations
+│   │   ├── localization/         # Translation loader, validation and translator CLI
 │   │   └── gui/                  # PySide6 / Qt 6 Desktop GUI, Bus Scanner & CAN Terminal
+│   │       ├── cluster/          # Instrument cluster pages and actions
+│   │       └── ars4b/            # 2Q0 radar pages and actions
 │   └── openpdu/                  # Experimental portable VAS 6154 TCP client (no vendor D-PDU driver)
-└── tests/                        # 745+ unit, protocol, emulator & headless GUI tests (pytest)
+└── tests/                        # Core, protocol, emulator and GUI tests
 ```
 
 ---
